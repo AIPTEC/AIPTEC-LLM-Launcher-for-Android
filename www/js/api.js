@@ -20,6 +20,10 @@ const API = {
       const msg = (data && (data.error || data.message)) || ("HTTP " + r.status);
       throw new Error(msg);
     }
+    if (data === null) {
+      // 200, но тело не JSON (например, HTML-заглушка) — лучше честная ошибка
+      throw new Error(t("err.empty_response"));
+    }
     return data;
   },
   get(path) { return this._req("GET", path); },

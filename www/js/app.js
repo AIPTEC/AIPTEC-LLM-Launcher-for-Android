@@ -16,13 +16,20 @@ const App = {
       this.showSetup();
       return;
     }
-    if (window.nativeBus || window.capacitor) {
+    if (window.Capacitor || window.capacitor || window.nativeBus) {
       this.$("native-server-block").classList.remove("hidden");
     }
     let st;
     try {
       st = await API.get("/api/state");
     } catch (e) {
+      document.body.innerHTML =
+        '<p style="padding:30px;font-family:sans-serif">' +
+        escapeHtml(t("err.server_down")) + "</p>";
+      return;
+    }
+    if (!st || typeof st !== "object") {
+      // сервер ответил чем-то не-JSON — не падаем, показываем понятную ошибку
       document.body.innerHTML =
         '<p style="padding:30px;font-family:sans-serif">' +
         escapeHtml(t("err.server_down")) + "</p>";

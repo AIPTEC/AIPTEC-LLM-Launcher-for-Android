@@ -10,9 +10,13 @@
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script>
 /* APK-обёртка (Capacitor): приложение работает тонким клиентом к серверу
-   на компьютере. В браузере window.nativeBus нет — блок пропускается. */
+   на компьютере. В браузере этого блока нет.
+   Нативность определяем по window.Capacitor (Capacitor 7 инжектирует его
+   ПЕРЕД HTML страницы) и по схеме адреса: бандл APK отдаётся с
+   https://localhost. */
 (function () {
-  var native = !!(window.nativeBus || window.capacitor);
+  var native = !!(window.Capacitor || window.capacitor || window.nativeBus) ||
+    (location.protocol === "https:" && location.hostname === "localhost");
   if (!native) return;
   var q = new URLSearchParams(location.search);
   if (q.get("setup") === "1" || q.get("native") === "1") return;

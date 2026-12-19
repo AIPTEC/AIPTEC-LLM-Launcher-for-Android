@@ -49,6 +49,7 @@ const I18N = {
     "err.prefix": "Ошибка: ",
     "err.unexpected": "Неожиданная ошибка: ",
     "err.server_down": "Сервер недоступен. Запусти run_server.bat и обнови страницу.",
+    "err.empty_response": "Сервер вернул пустой ответ. Обнови страницу.",
     "err.server_unreachable": "Сервер недоступен: ",
 
     "tool.failed": "Инструмент «{tool}» не сработал: {err}",
@@ -244,6 +245,7 @@ const I18N = {
     "err.prefix": "Error: ",
     "err.unexpected": "Unexpected error: ",
     "err.server_down": "Server unavailable. Run run_server.bat and refresh the page.",
+    "err.empty_response": "Server returned an empty response. Refresh the page.",
     "err.server_unreachable": "Server unreachable: ",
 
     "tool.failed": "Tool “{tool}” failed: {err}",
