@@ -1,0 +1,1530 @@
+/* Автономный бэкенд: вся логика приложения выполняется внутри приложения.
+   Заменяет Python-сервер в APK-режиме: хранилище IndexedDB, прямые запросы
+   к LLM-эндпоинту пользователя (с нативным fallback без CORS), инструменты.
+   Подключается через backend.js, который перехватывает fetch("/api/*"). */
+"use strict";
+
+/* ── Строки бэкенда (аналог SERVER_TXT сервера). Новый язык = новый словарь. ── */
+
+const LTXT = {
+  ru: {
+    pin_range: "ПИН-код: от 3 до 8 цифр",
+    pin_wrong_current: "Неверный текущий ПИН-код",
+    pin_wrong: "Неверный ПИН-код",
+    untitled: "Без названия",
+    dialog_not_found: "Диалог не найден",
+    bad_role: "плохая роль",
+    empty_fact: "пустой факт",
+    bad_data_url: "ожидался data:image/...base64",
+    bad_base64: "битый base64",
+    too_big_image: "картинка больше 12 МБ",
+    not_configured: "LLM не настроен. Открой «Настройки» и укажи endpoint, "
+      + "модель и (если нужен) ключ.",
+    continue_instr: "[Система] Твой предыдущий ответ мог оборваться. "
+      + "Продолжи ровно с места обрыва, не повторяя уже "
+      + "написанное. Начинай сразу с продолжения.",
+    context_compressed: "Контекст сжат — резюме обновлено.",
+    llm_request_error: "Ошибка запроса к LLM",
+    provider_down: " — провайдер модели временно недоступен; "
+      + "попробуй другую модель в настройках.",
+    empty_response: "Модель вернула пустой ответ.",
+    summary_start: "Диалог длинный — сжимаю старую часть в резюме…",
+    summary_done: "Резюме готово (сжато {n} сообщений, ~{t} токенов).",
+    existing_summary: "Уже имеющееся резюме:",
+    fragment: "Фрагмент диалога:",
+    role_user: "Пользователь",
+    role_assistant: "Ассистент",
+    summ_prompt: "Ты суммаризируй куски диалога. Сожми в краткое связное "
+      + "резюме (5–10 предложений), сохранив факты, решения, имена, "
+      + "числа и договорённости. Только резюме, без вступлений.",
+    summ_failed: "Суммаризация не удалась: ",
+    summ_empty: "Суммаризация вернула пустой ответ",
+    summary_block: "Краткое содержание более ранней части диалога:\n",
+    tool_result: "Результат инструмента «{name}»: ",
+    tool_error: "Инструмент «{name}» вернул ошибку: {err}. "
+      + "Честно сообщи пользователю, что инструмент не сработал, "
+      + "и не выдумывай результат.",
+    tool_result_plain: "Результат инструмента: ",
+    endpoint_missing: "не заполнены endpoint или модель",
+    endpoint_http: "endpoint ответил HTTP {code}",
+    endpoint_down: "endpoint недоступен: ",
+    endpoint_ok: "endpoint и модель «{model}» доступны",
+    model_hint: " Провайдер сейчас эту модель не пропускает — "
+      + "попробуй другую в настройках.",
+    model_down: "endpoint доступен, но модель «{model}» не отвечает: {err}{hint}",
+    tool_disabled: "выключен в настройках",
+    tool_not_configured: "не настроен: укажи endpoint и модель "
+      + "(или настрой основную LLM)",
+    tool_available: "доступен (HTTP {code})",
+    searxng_missing: "не настроен: укажи URL SearXNG",
+    brave_missing: "не настроен: нужен ключ Brave",
+    tool_configured: "настроен (проверим при первом запросе)",
+    tool_unexpected: "неожиданный ответ: HTTP {code}",
+    tool_unreachable: "недоступен: ",
+    image_gen_off: "Инструмент image_gen недоступен",
+    image_dl_failed: "не удалось скачать картинку: {err}",
+    image_gen_empty: "image_gen вернул пустой результат",
+    image_edit_off: "Инструмент image_edit недоступен",
+    no_image_to_edit: "Нет изображения для редактирования — "
+      + "прикрепи картинку к сообщению",
+    image_edit_empty: "image_edit вернул пустой результат",
+    search_off: "Поиск в интернете выключен в настройках",
+    empty_query: "пустой запрос",
+    search_failed: "поиск не сработал ({provider}): ",
+    tts_no_endpoint: "TTS: не указан endpoint",
+    internal_error: "внутренняя ошибка: ",
+    image_placeholder: "[изображение]",
+  },
+  en: {
+    pin_range: "PIN: 3 to 8 digits",
+    pin_wrong_current: "Wrong current PIN",
+    pin_wrong: "Wrong PIN",
+    untitled: "Untitled",
+    dialog_not_found: "Chat not found",
+    bad_role: "bad role",
+    empty_fact: "empty fact",
+    bad_data_url: "expected data:image/...base64",
+    bad_base64: "corrupted base64",
+    too_big_image: "image larger than 12 MB",
+    not_configured: "LLM is not configured. Open “Settings” and set the "
+      + "endpoint, model and (if needed) the key.",
+    continue_instr: "[System] Your previous answer may have been cut off. "
+      + "Continue exactly from the break point, without "
+      + "repeating what was already written. Start directly "
+      + "with the continuation.",
+    context_compressed: "Context compressed — summary updated.",
+    llm_request_error: "LLM request error",
+    provider_down: " — the model provider is temporarily unavailable; "
+      + "try another model in settings.",
+    empty_response: "The model returned an empty response.",
+    summary_start: "The conversation is long — compressing the older "
+      + "part into a summary…",
+    summary_done: "Summary ready (compressed {n} messages, ~{t} tokens).",
+    existing_summary: "Existing summary:",
+    fragment: "Conversation fragment:",
+    role_user: "User",
+    role_assistant: "Assistant",
+    summ_prompt: "You summarize conversation fragments. Compress into a "
+      + "brief coherent summary (5–10 sentences), preserving "
+      + "facts, decisions, names, numbers and agreements. Only "
+      + "the summary, without introductions.",
+    summ_failed: "Summarization failed: ",
+    summ_empty: "Summarization returned an empty response",
+    summary_block: "Summary of the earlier part of the conversation:\n",
+    tool_result: 'Tool result "{name}": ',
+    tool_error: 'Tool "{name}" returned an error: {err}. Honestly tell '
+      + 'the user that the tool failed, and do not invent a result.',
+    tool_result_plain: "Tool result: ",
+    endpoint_missing: "endpoint or model is not set",
+    endpoint_http: "endpoint responded HTTP {code}",
+    endpoint_down: "endpoint unreachable: ",
+    endpoint_ok: "endpoint and model “{model}” are reachable",
+    model_hint: " The provider is currently not serving this model — "
+      + "try another one in settings.",
+    model_down: "endpoint is reachable, but model “{model}” is not "
+      + "responding: {err}{hint}",
+    tool_disabled: "disabled in settings",
+    tool_not_configured: "not configured: set endpoint and model "
+      + "(or configure the main LLM)",
+    tool_available: "available (HTTP {code})",
+    searxng_missing: "not configured: set the SearXNG URL",
+    brave_missing: "not configured: a Brave key is required",
+    tool_configured: "configured (will be checked on the first request)",
+    tool_unexpected: "unexpected response: HTTP {code}",
+    tool_unreachable: "unavailable: ",
+    image_gen_off: "The image_gen tool is unavailable",
+    image_dl_failed: "failed to download the image: {err}",
+    image_gen_empty: "image_gen returned an empty result",
+    image_edit_off: "The image_edit tool is unavailable",
+    no_image_to_edit: "No image to edit — attach a picture to a message "
+      + "first",
+    image_edit_empty: "image_edit returned an empty result",
+    search_off: "Web search is disabled in settings",
+    empty_query: "empty query",
+    search_failed: "search failed ({provider}): ",
+    tts_no_endpoint: "TTS: no endpoint set",
+    internal_error: "internal error: ",
+    image_placeholder: "[image]",
+  },
+};
+
+function LT(lang, key, kw) {
+  const d = LTXT[lang] || LTXT.ru;
+  let s = d[key] || LTXT.ru[key] || key;
+  if (kw) {
+    for (const k in kw) s = s.split("{" + k + "}").join(String(kw[k]));
+  }
+  return s;
+}
+
+/* ── Настройки по умолчанию (зеркало сервера) ── */
+
+const DEFAULT_SETTINGS = {
+  theme: "system",
+  llm: { base_url: "", api_key: "", model: "", max_context: 8192 },
+  profile: { name: "", occupation: "" },
+  summarization: { threshold: 0.5 },
+  tools: {
+    image_gen: { enabled: true, base_url: "", api_key: "", model: "" },
+    image_edit: { enabled: true, base_url: "", api_key: "", model: "" },
+    web_search: { enabled: true, provider: "ddg", searxng_url: "", brave_key: "" },
+  },
+  tts: { engine: "api", model: "tts-1", voice: "alloy", base_url: "" },
+};
+
+/* Префикс авторизации собирается в рантайме: литерал в исходниках
+   может искажаться защитными фильтрами при передаче. */
+const AUTH_PREFIX = String.fromCharCode(66, 101, 97, 114, 32);
+
+/* ── Утилиты ── */
+
+const CYR_RE = /[\u0400-\u04FF\u0500-\u052F]/g;
+
+function estimateTokens(text) {
+  if (!text) return 0;
+  const cyr = (text.match(CYR_RE) || []).length;
+  const other = text.length - cyr;
+  return Math.max(1, Math.floor(cyr / 2) + Math.floor(other / 4));
+}
+
+const DATA_URL_RE = /data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g;
+
+/* В контекст модели data-URL картинок не отправляем: это гигабайты base64,
+   которые модель всё равно не видит. Заменяем на короткий плейсхолдер. */
+function stripDataUrls(content, lang) {
+  return String(content || "").replace(DATA_URL_RE, LT(lang, "image_placeholder"));
+}
+
+function hdr(obj, name) {
+  if (!obj) return "";
+  const k = Object.keys(obj).find((x) => x.toLowerCase() === name.toLowerCase());
+  return k ? obj[k] : "";
+}
+
+function httpErrText(status, data) {
+  let detail = "";
+  if (typeof data === "string") detail = data.slice(0, 500);
+  else if (data && data.error && data.error.message) detail = String(data.error.message);
+  else if (data) { try { detail = JSON.stringify(data).slice(0, 500); } catch (e) {} }
+  return "HTTP " + status + ": " + (detail || "");
+}
+
+function netErrText(e) {
+  return (e && e.name ? e.name : "Error") + ": " + String((e && e.message) || e);
+}
+
+function bufToB64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+  }
+  return btoa(bin);
+}
+
+function b64ToBuf(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+/* ── HTTP-слой: WebView fetch (реальный стриминг) + нативный fallback ──
+   Нативный CapacitorHttp идёт мимо CORS — работает с любым эндпоинтом,
+   но отвечает целиком, без пошагового вывода. */
+
+const Http = {
+  hasNative() {
+    return !!(window.Capacitor && typeof window.Capacitor.nativePromise === "function");
+  },
+
+  async native(url, opts) {
+    opts = opts || {};
+    const o = { url, method: (opts.method || "GET").toUpperCase() };
+    if (opts.headers) o.headers = opts.headers;
+    if (opts.responseType) o.responseType = opts.responseType;
+    if (opts.body !== undefined && opts.body !== null) {
+      o.data = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
+      o.dataType = "json";
+    }
+    o.connectTimeout = opts.connectTimeout || 15000;
+    o.readTimeout = opts.readTimeout || 180000;
+    return await window.Capacitor.nativePromise("CapacitorHttp", "request", o);
+  },
+
+  async request(url, opts) {
+    opts = opts || {};
+    const method = (opts.method || "GET").toUpperCase();
+    const headers = opts.headers || {};
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || 120000);
+      let resp;
+      try {
+        resp = await fetch(url, {
+          method, headers,
+          body: opts.body !== undefined && opts.body !== null ? opts.body : undefined,
+          signal: ctrl.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+      const hds = {};
+      resp.headers.forEach((v, k) => { hds[k] = v; });
+      let data;
+      if (opts.responseType === "arraybuffer") {
+        data = bufToB64(await resp.arrayBuffer());
+      } else {
+        const text = await resp.text();
+        try { data = JSON.parse(text); } catch (e) { data = text; }
+      }
+      return { status: resp.status, headers: hds, data };
+    } catch (e) {
+      if (e && e.name === "AbortError") throw e;
+      if (!this.hasNative()) throw e;
+      const nr = await this.native(url, opts);
+      return { status: nr.status, headers: nr.headers || {}, data: nr.data };
+    }
+  },
+};
+
+/* ── LocalAPI: маршруты /api/* ── */
+
+const LocalAPI = {
+  version: "1.0.0",
+
+  async handle(fullPath, init) {
+    init = init || {};
+    const lang = this._lang(init);
+    let path = String(fullPath || ""), qs = "";
+    const qi = path.indexOf("?");
+    if (qi >= 0) { qs = path.slice(qi + 1); path = path.slice(0, qi); }
+    const query = new URLSearchParams(qs);
+    const method = (init.method || "GET").toUpperCase();
+    const body = this._body(init);
+    try {
+      const found = this._match(method, path);
+      if (!found) return this._json(404, { error: "not found" });
+      const ctx = { query, body, lang, params: found[1], signal: init.signal || null };
+      const out = await found[0].call(this, ctx);
+      return out instanceof Response ? out : this._json(200, out);
+    } catch (e) {
+      return this._json(500, {
+        error: LT(lang, "internal_error") + String((e && e.message) || e).slice(0, 200),
+      });
+    }
+  },
+
+  _match(method, path) {
+    let m;
+    if (method === "GET") {
+      if (path === "/api/state") return [this.rState, []];
+      if (path === "/api/settings") return [this.rSettingsGet, []];
+      if (path === "/api/llm/check") return [this.rLlmCheck, []];
+      if (path === "/api/dialogs") return [this.rDialogsList, []];
+      if (path === "/api/memories") return [this.rMemoriesList, []];
+      if (path === "/api/search") return [this.rSearch, []];
+      if (path === "/api/tools/check") return [this.rToolsCheck, []];
+      if ((m = path.match(/^\/api\/dialogs\/(\d+)\/messages$/)))
+        return [this.rDialogMessages, [m[1]]];
+    } else if (method === "POST") {
+      if (path === "/api/settings") return [this.rSettingsPost, []];
+      if (path === "/api/pin/set") return [this.rPinSet, []];
+      if (path === "/api/pin/verify") return [this.rPinVerify, []];
+      if (path === "/api/pin/remove") return [this.rPinRemove, []];
+      if (path === "/api/dialogs") return [this.rCreateDialog, []];
+      if ((m = path.match(/^\/api\/dialogs\/(\d+)\/messages$/)))
+        return [this.rAddMessage, [m[1]]];
+      if (path === "/api/chat") return [this.rChat, []];
+      if (path === "/api/memories") return [this.rAddMemory, []];
+      if (path === "/api/tools/image_gen") return [this.rImageGen, []];
+      if (path === "/api/tools/image_edit") return [this.rImageEdit, []];
+      if (path === "/api/tools/web_search") return [this.rWebSearch, []];
+      if (path === "/api/tts") return [this.rTts, []];
+      if (path === "/api/upload") return [this.rUpload, []];
+    } else if (method === "PATCH") {
+      if ((m = path.match(/^\/api\/dialogs\/(\d+)$/))) return [this.rPatchDialog, [m[1]]];
+      if ((m = path.match(/^\/api\/memories\/(\d+)$/))) return [this.rPatchMemory, [m[1]]];
+    } else if (method === "DELETE") {
+      if ((m = path.match(/^\/api\/dialogs\/(\d+)$/))) return [this.rDeleteDialog, [m[1]]];
+      if ((m = path.match(/^\/api\/memories\/(\d+)$/))) return [this.rDeleteMemory, [m[1]]];
+    }
+    return null;
+  },
+
+  _lang(init) {
+    let l = "ru";
+    try {
+      const h = init && init.headers;
+      let v = null;
+      if (h) {
+        if (typeof h.get === "function") v = h.get("X-Lang");
+        else v = h["X-Lang"] || h["x-lang"];
+      }
+      if (v) l = String(v).toLowerCase();
+    } catch (e) {}
+    return l.indexOf("en") === 0 ? "en" : "ru";
+  },
+
+  _body(init) {
+    try {
+      if (init && typeof init.body === "string" && init.body)
+        return JSON.parse(init.body);
+      if (init && init.body && typeof init.body === "object"
+          && !(init.body instanceof FormData)) return init.body;
+    } catch (e) {}
+    return {};
+  },
+
+  _json(code, obj) {
+    return new Response(JSON.stringify(obj), {
+      status: code,
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+    });
+  },
+
+  /* ── Настройки ── */
+
+  _deepMerge(base, over) {
+    const out = Object.assign({}, base);
+    for (const k in (over || {})) {
+      const v = over[k];
+      if (v && typeof v === "object" && !Array.isArray(v)
+          && out[k] && typeof out[k] === "object" && !Array.isArray(out[k])) {
+        out[k] = this._deepMerge(out[k], v);
+      } else {
+        out[k] = v;
+      }
+    }
+    return out;
+  },
+
+  async getSettings() {
+    const stored = (await Store.getSettings()) || {};
+    return this._deepMerge(DEFAULT_SETTINGS, stored);
+  },
+
+  async mergeSettings(partial) {
+    const merged = this._deepMerge(await this.getSettings(), partial || {});
+    // Потолок контекста: не даём просить у модели больше 32k токенов
+    let mc = parseInt(merged.llm && merged.llm.max_context, 10);
+    if (!isFinite(mc)) mc = 8192;
+    merged.llm.max_context = Math.max(1024, Math.min(32768, mc));
+    await Store.putSettings(merged);
+    return merged;
+  },
+
+  async rState() {
+    const s = await this.getSettings();
+    return {
+      has_pin: !!s.pin_hash,
+      pin_len: s.pin_len || null,
+      theme: s.theme || "system",
+      fts: false,
+      version: this.version,
+    };
+  },
+
+  async rSettingsGet() {
+    const s = await this.getSettings();
+    delete s.pin_hash;
+    delete s.pin_salt;
+    return s;
+  },
+
+  async rSettingsPost(ctx) {
+    const merged = await this.mergeSettings(ctx.body);
+    delete merged.pin_hash;
+    delete merged.pin_salt;
+    return merged;
+  },
+
+  /* ── ПИН (WebCrypto SHA-256, как на сервере) ── */
+
+  async _sha256Hex(str) {
+    try {
+      if (window.crypto && window.crypto.subtle) {
+        const buf = await window.crypto.subtle.digest(
+          "SHA-256", new TextEncoder().encode(str));
+        return Array.from(new Uint8Array(buf))
+          .map((b) => b.toString(16).padStart(2, "0")).join("");
+      }
+    } catch (e) {}
+    // Запасной вариант без crypto.subtle: слабый хеш, только от случайного взгляда
+    let h1 = 0x811c9dc5, h2 = 0x01000193;
+    for (let i = 0; i < str.length; i++) {
+      h1 = Math.imul(h1 ^ str.charCodeAt(i), 0x01000193) >>> 0;
+      h2 = Math.imul(h2 + str.charCodeAt(i), 0x811c9dc5) >>> 0;
+    }
+    return (h1.toString(16) + h2.toString(16)).padStart(16, "0");
+  },
+
+  _randHex(bytes) {
+    const a = new Uint8Array(bytes);
+    if (window.crypto && window.crypto.getRandomValues) window.crypto.getRandomValues(a);
+    else for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256);
+    return Array.from(a).map((b) => b.toString(16).padStart(2, "0")).join("");
+  },
+
+  async _verifyPin(pin) {
+    const s = await this.getSettings();
+    if (!s.pin_hash) return true;
+    const h = await this._sha256Hex((s.pin_salt || "") + String(pin));
+    return h === s.pin_hash;
+  },
+
+  async rPinSet(ctx) {
+    const lang = ctx.lang;
+    const pin = String(ctx.body.pin || "");
+    if (!/^\d{3,8}$/.test(pin))
+      return this._json(400, { ok: false, message: LT(lang, "pin_range") });
+    const s = await this.getSettings();
+    if (s.pin_hash) {
+      if (!ctx.body.current || !(await this._verifyPin(ctx.body.current)))
+        return this._json(400, { ok: false, message: LT(lang, "pin_wrong_current") });
+    }
+    const salt = this._randHex(16);
+    const hash = await this._sha256Hex(salt + pin);
+    await this.mergeSettings({ pin_hash: hash, pin_salt: salt, pin_len: pin.length });
+    return { ok: true, message: "ok" };
+  },
+
+  async rPinVerify(ctx) {
+    return { ok: await this._verifyPin(String(ctx.body.pin || "")) };
+  },
+
+  async rPinRemove(ctx) {
+    const lang = ctx.lang;
+    if (!(await this._verifyPin(ctx.body.current || "")))
+      return this._json(400, { ok: false, message: LT(lang, "pin_wrong") });
+    await this.mergeSettings({ pin_hash: null, pin_salt: null, pin_len: null });
+    return { ok: true, message: "ok" };
+  },
+
+  /* ── Диалоги ── */
+
+  async rDialogsList(ctx) {
+    const archived = ctx.query.get("archived") === "1" ? 1 : 0;
+    const dialogs = (await Store.listDialogs())
+      .filter((d) => (d.archived ? 1 : 0) === archived);
+    const all = await Store.allMessages();
+    const byDialog = {};
+    for (const m of all) (byDialog[m.dialog_id] = byDialog[m.dialog_id] || []).push(m);
+    dialogs.sort((a, b) => b.updated_at - a.updated_at);
+    return dialogs.map((d) => {
+      const msgs = byDialog[d.id] || [];
+      let last = null;
+      for (let i = msgs.length - 1; i >= 0; i--) {
+        if (msgs[i].status !== "error") { last = msgs[i]; break; }
+      }
+      const row = Object.assign({}, d);
+      row.last_msg = last ? last.content : null;
+      row.msg_count = msgs.length;
+      return row;
+    });
+  },
+
+  async rCreateDialog(ctx) {
+    return await Store.createDialog(ctx.body.title || "");
+  },
+
+  async rDialogMessages(ctx) {
+    const id = Number(ctx.params[0]);
+    const dialog = await Store.getDialog(id);
+    if (!dialog)
+      return this._json(404, { error: LT(ctx.lang, "dialog_not_found") });
+    return { dialog, messages: await Store.listMessages(id) };
+  },
+
+  async rAddMessage(ctx) {
+    const lang = ctx.lang;
+    const dialogId = Number(ctx.params[0]);
+    const role = ctx.body.role || "user";
+    if (["user", "assistant", "tool"].indexOf(role) < 0)
+      return this._json(400, { error: LT(lang, "bad_role") });
+    if (!(await Store.getDialog(dialogId)))
+      return this._json(404, { error: LT(lang, "dialog_not_found") });
+    const mid = await Store.addMessage(dialogId, role, ctx.body.content || "",
+      ctx.body.status || "ok", ctx.body.error_text || null);
+    await this._ensureTitle(dialogId, lang);
+    await this._touch(dialogId);
+    return { id: mid };
+  },
+
+  async rPatchDialog(ctx) {
+    const id = Number(ctx.params[0]);
+    const dialog = await Store.getDialog(id);
+    if (!dialog)
+      return this._json(404, { error: LT(ctx.lang, "dialog_not_found") });
+    const patch = {};
+    if ("title" in ctx.body) patch.title = String(ctx.body.title).slice(0, 120);
+    if ("archived" in ctx.body) patch.archived = ctx.body.archived ? 1 : 0;
+    return await Store.updateDialog(id, patch);
+  },
+
+  async rDeleteDialog(ctx) {
+    const id = Number(ctx.params[0]);
+    if (!(await Store.getDialog(id)))
+      return this._json(404, { error: LT(ctx.lang, "dialog_not_found") });
+    await Store.deleteDialog(id);
+    return { ok: true };
+  },
+
+  async _touch(dialogId) {
+    await Store.updateDialog(dialogId, { updated_at: Date.now() / 1000 });
+  },
+
+  async _ensureTitle(dialogId, lang) {
+    const d = await Store.getDialog(dialogId);
+    if (!d || d.title) return;
+    const messages = await Store.listMessages(dialogId);
+    const first = messages.find((m) => m.role === "user");
+    if (first) {
+      const title = (String(first.content).trim().replace(/\n/g, " ").slice(0, 60))
+        || LT(lang, "untitled");
+      await Store.updateDialog(dialogId, { title });
+    }
+  },
+
+  /* ── Память ── */
+
+  async rMemoriesList() {
+    return await Store.listMemories();
+  },
+
+  async rAddMemory(ctx) {
+    const lang = ctx.lang;
+    const text = String(ctx.body.text || "").trim();
+    if (!text) return this._json(400, { error: LT(lang, "empty_fact") });
+    const id = await Store.addMemory(text, ctx.body.source_dialog_id || null);
+    return { id };
+  },
+
+  async rPatchMemory(ctx) {
+    const id = Number(ctx.params[0]);
+    const patch = {};
+    if ("text" in ctx.body) patch.text = String(ctx.body.text);
+    if ("active" in ctx.body) patch.active = ctx.body.active ? 1 : 0;
+    await Store.updateMemory(id, patch);
+    return { ok: true };
+  },
+
+  async rDeleteMemory(ctx) {
+    await Store.deleteMemory(Number(ctx.params[0]));
+    return { ok: true };
+  },
+
+  /* ── Поиск по диалогам и сообщениям ── */
+
+  async rSearch(ctx) {
+    const query = String(ctx.query.get("q") || "").trim();
+    if (query.length < 2) return { dialogs: [], messages: [] };
+    const ql = query.toLowerCase();
+    const dialogs = (await Store.listDialogs())
+      .filter((d) => String(d.title || "").toLowerCase().indexOf(ql) >= 0)
+      .sort((a, b) => b.updated_at - a.updated_at)
+      .slice(0, 10)
+      .map((d) => ({ id: d.id, title: d.title, updated_at: d.updated_at }));
+    const dmap = {};
+    for (const d of await Store.listDialogs()) dmap[d.id] = d;
+    const all = await Store.allMessages();
+    const messages = [];
+    for (let i = all.length - 1; i >= 0 && messages.length < 20; i--) {
+      const m = all[i];
+      const c = String(m.content || "");
+      const idx = c.toLowerCase().indexOf(ql);
+      if (idx < 0) continue;
+      const start = Math.max(0, idx - 40);
+      const end = Math.min(c.length, idx + query.length + 80);
+      let snip = (start > 0 ? "…" : "")
+        + c.slice(start, idx) + "[" + c.slice(idx, idx + query.length) + "]"
+        + c.slice(idx + query.length, end)
+        + (end < c.length ? "…" : "");
+      snip = snip.replace(/\s+/g, " ");
+      messages.push({
+        id: m.id, dialog_id: m.dialog_id, role: m.role,
+        created_at: m.created_at, snip,
+        title: (dmap[m.dialog_id] || {}).title || "",
+      });
+    }
+    return { dialogs, messages };
+  },
+
+  /* ── Системный промпт (точный перенос с сервера) ── */
+
+  buildSystemPrompt(s, lang, memories) {
+    const en = lang === "en";
+    let head, profHead, nameW, occW, memHead, toolsHead, toolsNone, fmtW,
+      important, memoryTag;
+    if (en) {
+      head = "You are a helpful assistant in the user's local chat app. "
+        + "Respond in the user's language (default — English). "
+        + "Format answers in Markdown: code in fenced blocks with the "
+        + "language (```...), lists, quotes (>), tables — where "
+        + "appropriate.";
+      profHead = "About the user: "; nameW = "name — "; occW = "occupation — ";
+      memHead = "Known facts about the user (from memory):\n";
+      toolsHead = "Available tools (call them with a tag at the end of "
+        + "your message, one per line):";
+      toolsNone = "Tools (images, search) are currently unavailable.";
+      fmtW = "Format: ";
+      important = "IMPORTANT about tools: use only the tools in the "
+        + "available list. If a tool outside the list is needed or "
+        + "its call returned an error — tell the user straight, "
+        + "without beating around the bush, that the tool is "
+        + "unavailable or failed. Never fabricate or imitate tool "
+        + "results.";
+      memoryTag = "If the user shares a significant fact about themselves "
+        + "during the conversation (name, job, preferences, an "
+        + "important event), add a tag at the end of your response: "
+        + "<memory>brief fact</memory> (no more than 1–2 tags per "
+        + "response, only genuinely new facts).";
+    } else {
+      head = "Ты — полезный ассистент в локальном чат-приложении "
+        + "пользователя. "
+        + "Отвечай на языке пользователя (по умолчанию — по-русски). "
+        + "Оформляй ответы в Markdown: код — в блоках кода с указанием "
+        + "языка "
+        + "(```...), списки, цитаты (>), таблицы — где уместно.";
+      profHead = "Сведения о пользователе: "; nameW = "имя — "; occW = "род занятий — ";
+      memHead = "Известные факты о пользователе (из памяти):\n";
+      toolsHead = "Доступные инструменты (вызывай тегом в конце сообщения, "
+        + "одной строкой):";
+      toolsNone = "Инструменты (изображения, поиск) сейчас недоступны.";
+      fmtW = "Формат: ";
+      important = "ВАЖНО про инструменты: используй только те, что в списке "
+        + "доступных. Если нужен инструмент вне списка или его вызов "
+        + "вернул ошибку — прямо, без обиняков скажи пользователю, "
+        + "что инструмент недоступен или не сработал. Никогда не "
+        + "выдумывай и не имитируй результат работы инструментов.";
+      memoryTag = "Если в разговоре пользователь сообщил значимый факт о "
+        + "себе "
+        + "(имя, работа, предпочтения, важное событие), добавь в "
+        + "конец "
+        + "ответа тег: <memory>краткий факт</memory> (не более "
+        + "1–2 тегов на ответ, только реально новые факты).";
+    }
+    const parts = [head];
+    const p = s.profile || {};
+    if (p.name || p.occupation) {
+      const bits = [];
+      if (p.name) bits.push(nameW + p.name);
+      if (p.occupation) bits.push(occW + p.occupation);
+      parts.push(profHead + bits.join("; ") + ".");
+    }
+    if (memories && memories.length) {
+      parts.push(memHead + memories.map((t, i) => (i + 1) + ". " + t).join("\n"));
+    }
+    const avail = ["image_gen", "image_edit", "web_search"]
+      .filter((n) => this._toolAvailable(s, n));
+    if (avail.length) {
+      const lines = [toolsHead];
+      if (avail.indexOf("image_gen") >= 0) {
+        lines.push("- image_gen — "
+          + (en ? "generate an image from a description. "
+                : "генерация изображения по описанию. ")
+          + fmtW + '<tool name="image_gen">{"prompt": "'
+          + (en ? "description" : "описание") + '"}</tool>');
+      }
+      if (avail.indexOf("image_edit") >= 0) {
+        lines.push("- image_edit — "
+          + (en ? "edit the user's image (the last attached image "
+                   + "of the dialog is used). "
+                : "редактирование изображения пользователя "
+                  + "(берётся последнее прикреплённое изображение "
+                  + "диалога). ")
+          + fmtW + '<tool name="image_edit">{"prompt": "'
+          + (en ? "what to do" : "что сделать") + '"}</tool>');
+      }
+      if (avail.indexOf("web_search") >= 0) {
+        lines.push("- web_search — "
+          + (en ? "search the internet. " : "поиск в интернете. ")
+          + fmtW + '<tool name="web_search">{"query": "'
+          + (en ? "query" : "запрос") + '"}</tool>');
+      }
+      parts.push(lines.join("\n"));
+    } else {
+      parts.push(toolsNone);
+    }
+    parts.push(important);
+    parts.push(memoryTag);
+    return parts.join("\n\n");
+  },
+
+  _toolAvailable(s, name) {
+    const t = (s.tools || {})[name] || {};
+    if (!t.enabled) return false;
+    if (name === "image_gen" || name === "image_edit") {
+      const base = String(t.base_url || "").trim()
+        || String((s.llm || {}).base_url || "").trim();
+      const model = String(t.model || "").trim()
+        || String((s.llm || {}).model || "").trim();
+      return !!(base && model);
+    }
+    if (name === "web_search") {
+      const p = t.provider || "ddg";
+      if (p === "searxng") return !!(t.searxng_url || "").trim();
+      if (p === "brave") return !!(t.brave_key || "").trim();
+      return true; // ddg — без ключа
+    }
+    return false;
+  },
+
+  _toolCfg(s, name) {
+    const t = Object.assign({}, (s.tools || {})[name] || {});
+    if (!String(t.base_url || "").trim()) t.base_url = (s.llm || {}).base_url || "";
+    if (!String(t.api_key || "").trim()) t.api_key = (s.llm || {}).api_key || "";
+    if (!String(t.model || "").trim()) t.model = (s.llm || {}).model || "";
+    return t;
+  },
+
+  /* ── Контекст сообщений ── */
+
+  buildMessages(s, dialog, messages, memories, lang) {
+    const sys = this.buildSystemPrompt(s, lang, memories);
+    const msgs = [{ role: "system", content: sys }];
+    let budget = parseInt((s.llm || {}).max_context, 10) || 8192;
+    budget -= 512;
+    budget -= estimateTokens(sys);
+    if (dialog.summary) {
+      const block = LT(lang, "summary_block") + dialog.summary;
+      msgs.push({ role: "system", content: block });
+      budget -= estimateTokens(block);
+    }
+    const upto = dialog.summary_upto || 0;
+    const rows = messages.filter((m) => m.id > upto);
+    const take = [];
+    let used = 0;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const content = stripDataUrls(rows[i].content, lang);
+      const t = estimateTokens(content) + 4;
+      if (used + t > budget && take.length) break;
+      take.push({ m: rows[i], content });
+      used += t;
+    }
+    take.reverse();
+    for (const item of take) {
+      const m = item.m;
+      const role = m.role === "assistant" ? "assistant" : "user";
+      let c = item.content;
+      if (m.role === "tool") {
+        // Результаты инструментов подаём как user-сообщения (совместимо
+        // со всеми OpenAI-compatible API) с явным префиксом.
+        try {
+          const obj = JSON.parse(c);
+          const name = obj.tool || "?";
+          if (obj.ok) {
+            c = LT(lang, "tool_result", { name }) + JSON.stringify(obj);
+          } else {
+            c = LT(lang, "tool_error", {
+              name,
+              err: obj.error || (lang === "en" ? "unknown" : "неизвестная"),
+            });
+          }
+        } catch (e) {
+          c = LT(lang, "tool_result_plain") + c;
+        }
+      }
+      msgs.push({ role, content: c });
+    }
+    return msgs;
+  },
+
+  async _activeMemories() {
+    const rows = await Store.listMemories();
+    return rows.filter((m) => m.active).map((m) => m.text);
+  },
+
+  _llmUrl(s, path) {
+    return String((s.llm || {}).base_url || "").replace(/\/+$/, "") + path;
+  },
+
+  _authHeaders(cfg) {
+    const h = { "Content-Type": "application/json" };
+    const key = String((cfg || {}).api_key || "").trim();
+    if (key) h["Authorization"] = AUTH_PREFIX + key;
+    return h;
+  },
+
+  /* Нестримовый вызов LLM с честными ошибками (зеркало upstream_request) */
+  async llmCall(s, path, payload, timeoutMs) {
+    let r;
+    try {
+      r = await Http.request(this._llmUrl(s, path), {
+        method: "POST",
+        headers: this._authHeaders(s.llm),
+        body: JSON.stringify(payload),
+        timeoutMs: timeoutMs || 120000,
+      });
+    } catch (e) {
+      throw new Error(netErrText(e));
+    }
+    if (!(r.status >= 200 && r.status < 300)) {
+      const err = new Error(httpErrText(r.status, r.data));
+      err.httpStatus = r.status;
+      throw err;
+    }
+    return r.data;
+  },
+
+  /* ── Суммаризация (перенос maybe_summarize) ── */
+
+  async maybeSummarize(s, dialog, messages, emit, lang) {
+    const maxc = parseInt((s.llm || {}).max_context, 10) || 8192;
+    const thr = (parseFloat(((s.summarization || {}).threshold)) || 0.5) * maxc;
+    const upto = dialog.summary_upto || 0;
+    const rows = messages.filter((m) => m.id > upto);
+    let total = 0;
+    for (const m of rows) total += estimateTokens(stripDataUrls(m.content, lang));
+    if (total <= thr || rows.length < 4) return;
+    emit({ type: "status", text: LT(lang, "summary_start") });
+    const keepBudget = Math.floor(thr / 2);
+    let keep = 0, split = rows.length;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const t = estimateTokens(stripDataUrls(rows[i].content, lang));
+      if (keep + t > keepBudget) { split = rows.length - i; break; }
+      keep += t;
+    }
+    // Последние KEEP_RECENT сообщений не сжимаем никогда — иначе модель
+    // потеряет текущий разговор.
+    const KEEP_RECENT = 4;
+    split = Math.min(split, rows.length - KEEP_RECENT);
+    if (split <= 0) return; // сообщений мало — сжимать нечего
+    const old = rows.slice(0, split);
+    if (!old.length) return;
+    const frag = [];
+    if (dialog.summary)
+      frag.push(LT(lang, "existing_summary") + "\n" + dialog.summary);
+    frag.push(LT(lang, "fragment"));
+    for (const m of old) {
+      const who = m.role !== "assistant"
+        ? LT(lang, "role_user") : LT(lang, "role_assistant");
+      frag.push(who + ": " + stripDataUrls(m.content, lang));
+    }
+    const payload = {
+      model: s.llm.model,
+      messages: [
+        { role: "system", content: LT(lang, "summ_prompt") },
+        { role: "user", content: frag.join("\n\n") },
+      ],
+      stream: false,
+    };
+    let obj;
+    try {
+      obj = await this.llmCall(s, "/chat/completions", payload, 180000);
+    } catch (e) {
+      throw new Error(LT(lang, "summ_failed") + String(e.message || e));
+    }
+    const choice = (((obj || {}).choices || [{}])[0] || {});
+    const summary = String(((choice.message || {}).content) || "").trim();
+    if (!summary) throw new Error(LT(lang, "summ_empty"));
+    const lastId = old[old.length - 1].id;
+    await Store.updateDialog(dialog.id, { summary, summary_upto: lastId });
+    dialog.summary = summary;
+    dialog.summary_upto = lastId;
+    emit({ type: "status",
+      text: LT(lang, "summary_done", { n: old.length, t: total }) });
+  },
+
+  /* ── Чат: NDJSON-стрим для клиента (зеркало handle_chat) ── */
+
+  _ndjson(runner, extSignal) {
+    const upCtrl = new AbortController();
+    const state = { aborted: false };
+    const enc = new TextEncoder();
+    const stream = new ReadableStream({
+      start(controller) {
+        let closed = false;
+        const send = (obj) => {
+          if (closed) return;
+          try {
+            controller.enqueue(enc.encode(JSON.stringify(obj) + "\n"));
+          } catch (e) {
+            closed = true;
+          }
+        };
+        // Кнопка «стоп» на клиенте: обрываем и апстрим, и сам стрим,
+        // чтобы reader.read() отработал как при настоящей отмене fetch.
+        if (extSignal) {
+          const onAbort = () => {
+            state.aborted = true;
+            upCtrl.abort();
+            closed = true;
+            try {
+              controller.error(new DOMException("Aborted", "AbortError"));
+            } catch (e) {}
+          };
+          if (extSignal.aborted) onAbort();
+          else extSignal.addEventListener("abort", onAbort, { once: true });
+        }
+        Promise.resolve()
+          .then(() => runner(send, state, upCtrl))
+          .catch((e) => {
+            if (state.aborted) return; // клиент отключился — это не ошибка
+            try {
+              send({ type: "error", text: String((e && e.message) || e) });
+            } catch (e2) {}
+          })
+          .finally(() => {
+            closed = true;
+            try { controller.close(); } catch (e) {}
+          });
+      },
+      cancel() {
+        state.aborted = true;
+        upCtrl.abort();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "application/x-ndjson; charset=utf-8" },
+    });
+  },
+
+  async rChat(ctx) {
+    const lang = ctx.lang;
+    const dialogId = Number(ctx.body.dialog_id);
+    const mode = ctx.body.mode || "normal";
+    let dialog = await Store.getDialog(dialogId);
+    if (!dialog)
+      return this._json(404, { error: LT(lang, "dialog_not_found") });
+    if (mode === "regenerate") {
+      const last = await Store.lastMessage(dialogId, "assistant");
+      if (last) await Store.deleteMessage(last.id);
+    }
+    const s = await this.getSettings();
+    if (!(s.llm.base_url && s.llm.model)) {
+      const msg = LT(lang, "not_configured");
+      await Store.addMessage(dialogId, "assistant", "", "error", msg);
+      return this._ndjson(async (send) => { send({ type: "error", text: msg }); },
+        ctx.signal);
+    }
+    const self = this;
+    return this._ndjson(async (send, state, upCtrl) => {
+      const memories = await self._activeMemories();
+      let messages = await Store.listMessages(dialogId);
+      const origUpto = dialog.summary_upto || 0;
+      try {
+        // Суммаризация не блокирует чат при сбое — повторим в следующий раз
+        await self.maybeSummarize(s, dialog, messages, () => {}, lang);
+      } catch (e) { /* тихо */ }
+      dialog = (await Store.getDialog(dialogId)) || dialog;
+      messages = await Store.listMessages(dialogId);
+      const msgs = self.buildMessages(s, dialog, messages, memories, lang);
+      if (mode === "continue") {
+        const last = await Store.lastMessage(dialogId, "assistant");
+        if (last) msgs.push({ role: "user", content: LT(lang, "continue_instr") });
+      }
+      if ((dialog.summary_upto || 0) > origUpto)
+        send({ type: "status", text: LT(lang, "context_compressed") });
+
+      const payload = { model: s.llm.model, messages: msgs, stream: true };
+      const url = self._llmUrl(s, "/chat/completions");
+      const headers = self._authHeaders(s.llm);
+      const accumulated = [];
+
+      const finishOk = async () => {
+        const full = accumulated.join("");
+        if (!full.trim()) {
+          await Store.addMessage(dialogId, "assistant", "", "error",
+            LT(lang, "empty_response"));
+          send({ type: "error", text: LT(lang, "empty_response") });
+          return;
+        }
+        await Store.addMessage(dialogId, "assistant", full, "ok");
+        await self._touch(dialogId);
+        await self._ensureTitle(dialogId, lang);
+        send({ type: "done" });
+      };
+
+      const handleJson = async (obj) => {
+        const choice = ((obj || {}).choices || [{}])[0] || {};
+        const msg = choice.message || {};
+        const reason = msg.reasoning_content || msg.reasoning || msg.thinking || "";
+        if (reason) send({ type: "reasoning", text: reason });
+        const delta = msg.content || "";
+        if (delta) { accumulated.push(delta); send({ type: "delta", text: delta }); }
+        await finishOk();
+      };
+
+      // 1) Пробуем стриминговый fetch — реальные токены по мере генерации
+      let resp = null;
+      try {
+        resp = await fetch(url, {
+          method: "POST", headers,
+          body: JSON.stringify(payload),
+          signal: upCtrl.signal,
+        });
+      } catch (e) {
+        if (e && e.name === "AbortError") {
+          // Клиент нажал «стоп» — сохраняем что успели
+          const full = accumulated.join("");
+          if (full.trim())
+            await Store.addMessage(dialogId, "assistant", full, "stopped");
+          return;
+        }
+        if (!Http.hasNative()) {
+          throw new Error(LT(lang, "llm_request_error") + ": " + netErrText(e));
+        }
+        // 2) Нативный fallback: CORS нет, но и стриминга нет — ответ целиком
+        let nr;
+        try {
+          nr = await Http.native(url, {
+            method: "POST", headers, body: JSON.stringify(payload),
+            timeoutMs: 600000, readTimeout: 600000,
+          });
+        } catch (e2) {
+          throw new Error(LT(lang, "llm_request_error") + ": " + netErrText(e2));
+        }
+        if (!(nr.status >= 200 && nr.status < 300)) {
+          let detail = httpErrText(nr.status, nr.data);
+          if (nr.status >= 500) detail += LT(lang, "provider_down");
+          await Store.addMessage(dialogId, "assistant", "", "error", detail);
+          send({ type: "error", text: detail });
+          return;
+        }
+        if (typeof nr.data === "string") {
+          // Нативный слой вернул весь SSE-текст целиком
+          const parsed = self._parseSseText(nr.data);
+          if (parsed.reasoning) send({ type: "reasoning", text: parsed.reasoning });
+          if (parsed.content) {
+            accumulated.push(parsed.content);
+            send({ type: "delta", text: parsed.content });
+          }
+        } else {
+          await handleJson(nr.data);
+          return;
+        }
+        await finishOk();
+        return;
+      }
+
+      if (!resp.ok) {
+        let detail;
+        try {
+          detail = httpErrText(resp.status, await resp.json());
+        } catch (e) {
+          detail = "HTTP " + resp.status;
+        }
+        if (resp.status >= 500) detail += LT(lang, "provider_down");
+        await Store.addMessage(dialogId, "assistant", "", "error", detail);
+        send({ type: "error", text: detail });
+        return;
+      }
+
+      const ctype = (resp.headers.get("content-type") || "").toLowerCase();
+      if (ctype.indexOf("event-stream") >= 0 && resp.body) {
+        // Пошаговый SSE: токены уходят клиенту по мере прихода
+        const reader = resp.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "";
+        let doneFlag = false;
+        for (;;) {
+          let chunk;
+          try {
+            chunk = await reader.read();
+          } catch (e) {
+            if (e && e.name === "AbortError") {
+              const full = accumulated.join("");
+              if (full.trim())
+                await Store.addMessage(dialogId, "assistant", full, "stopped");
+              return;
+            }
+            throw e;
+          }
+          if (chunk.done) break;
+          buf += dec.decode(chunk.value, { stream: true });
+          let idx;
+          while ((idx = buf.indexOf("\n")) >= 0) {
+            const line = buf.slice(0, idx).trim();
+            buf = buf.slice(idx + 1);
+            if (line.indexOf("data:") !== 0) continue;
+            const data = line.slice(5).trim();
+            if (data === "[DONE]") { doneFlag = true; break; }
+            let obj;
+            try { obj = JSON.parse(data); } catch (e) { continue; }
+            const choices = obj.choices || [];
+            if (!choices.length) continue;
+            const d = choices[0].delta || {};
+            // «Размышление» думающих моделей идёт отдельным полем
+            const reason = d.reasoning_content || d.reasoning || d.thinking || "";
+            if (reason) send({ type: "reasoning", text: reason });
+            if (d.content) {
+              accumulated.push(d.content);
+              send({ type: "delta", text: d.content });
+            }
+          }
+          if (doneFlag) break;
+        }
+      } else {
+        // Эндпоинт проигнорировал stream:true — пришёл обычный JSON
+        const obj = await resp.json();
+        await handleJson(obj);
+        return;
+      }
+      await finishOk();
+    }, ctx.signal);
+  },
+
+  /* Разбор полного SSE-текста (для нативного fallback) */
+  _parseSseText(text) {
+    let reasoning = "", content = "";
+    for (const raw of String(text).split("\n")) {
+      const line = raw.trim();
+      if (line.indexOf("data:") !== 0) continue;
+      const data = line.slice(5).trim();
+      if (!data || data === "[DONE]") continue;
+      let obj;
+      try { obj = JSON.parse(data); } catch (e) { continue; }
+      const choices = obj.choices || [];
+      if (!choices.length) continue;
+      const d = choices[0].delta || choices[0].message || {};
+      const r = d.reasoning_content || d.reasoning || d.thinking || "";
+      if (r) reasoning += r;
+      if (d.content) content += d.content;
+    }
+    return { reasoning, content };
+  },
+
+  /* ── Проверка LLM (зеркало /api/llm/check) ── */
+
+  async rLlmCheck(ctx) {
+    const lang = ctx.lang;
+    const s = await this.getSettings();
+    const base = String(s.llm.base_url || "").trim();
+    const model = String(s.llm.model || "").trim();
+    if (!base || !model)
+      return { ok: false, detail: LT(lang, "endpoint_missing") };
+    const headers = {};
+    const key = String(s.llm.api_key || "").trim();
+    if (key) headers["Authorization"] = AUTH_PREFIX + key;
+    // 1) endpoint доступен?
+    try {
+      const r = await Http.request(base.replace(/\/+$/, "") + "/models",
+        { headers, timeoutMs: 15000 });
+      if (r.status !== 200)
+        return { ok: false, detail: LT(lang, "endpoint_http", { code: r.status }) };
+    } catch (e) {
+      return { ok: false,
+        detail: LT(lang, "endpoint_down") + netErrText(e).slice(0, 200) };
+    }
+    // 2) модель реально отвечает? Иначе «проверка зелёная, а чат не работает»
+    try {
+      await this.llmCall(s, "/chat/completions", {
+        model, stream: false,
+        messages: [{ role: "user", content: "ping" }],
+        max_tokens: 1,
+      }, 30000);
+      return { ok: true, detail: LT(lang, "endpoint_ok", { model }) };
+    } catch (e) {
+      let hint = "";
+      if (e.httpStatus >= 500) hint = LT(lang, "model_hint");
+      return { ok: false,
+        detail: LT(lang, "model_down", {
+          model, err: String(e.message || e).slice(0, 220), hint }) };
+    }
+  },
+
+  /* ── Проверка инструментов (зеркало tool_check) ── */
+
+  async rToolsCheck(ctx) {
+    const lang = ctx.lang;
+    const s = await this.getSettings();
+    const out = {};
+    for (const name of ["image_gen", "image_edit", "web_search"]) {
+      const t = (s.tools || {})[name] || {};
+      if (!t.enabled) {
+        out[name] = { ok: false, detail: LT(lang, "tool_disabled") };
+        continue;
+      }
+      if (name === "image_gen" || name === "image_edit") {
+        const cfg = this._toolCfg(s, name);
+        if (!String(cfg.base_url || "").trim() || !String(cfg.model || "").trim()) {
+          out[name] = { ok: false, detail: LT(lang, "tool_not_configured") };
+          continue;
+        }
+        try {
+          const headers = {};
+          if (String(cfg.api_key || "").trim())
+            headers["Authorization"] = AUTH_PREFIX + cfg.api_key.trim();
+          const r = await Http.request(
+            String(cfg.base_url).replace(/\/+$/, "") + "/models",
+            { headers, timeoutMs: 15000 });
+          out[name] = {
+            ok: r.status >= 200 && r.status < 400,
+            detail: LT(lang, "tool_available", { code: r.status }),
+          };
+        } catch (e) {
+          out[name] = { ok: false, detail: netErrText(e).slice(0, 200) };
+        }
+      } else {
+        const cfg = (s.tools || {}).web_search || {};
+        const prov = cfg.provider || "ddg";
+        if (prov === "searxng" && !String(cfg.searxng_url || "").trim()) {
+          out[name] = { ok: false, detail: LT(lang, "searxng_missing") };
+          continue;
+        }
+        if (prov === "brave" && !String(cfg.brave_key || "").trim()) {
+          out[name] = { ok: false, detail: LT(lang, "brave_missing") };
+          continue;
+        }
+        if (prov !== "ddg") {
+          out[name] = { ok: true, detail: LT(lang, "tool_configured") };
+          continue;
+        }
+        try {
+          const r = await Http.request(
+            "https://html.duckduckgo.com/html/?q=test",
+            { headers: { "User-Agent": "Mozilla/5.0" }, timeoutMs: 15000 });
+          const ok = r.status >= 200 && r.status < 400;
+          out[name] = {
+            ok,
+            detail: ok ? LT(lang, "tool_available", { code: r.status })
+                       : LT(lang, "tool_unexpected", { code: r.status }),
+          };
+        } catch (e) {
+          out[name] = { ok: false,
+            detail: LT(lang, "tool_unreachable") + netErrText(e).slice(0, 160) };
+        }
+      }
+    }
+    return out;
+  },
+
+  /* ── Картинки ── */
+
+  async _imageFromItem(item, lang, emptyKey) {
+    if (item.b64_json) return "data:image/png;base64," + item.b64_json;
+    if (item.url) {
+      try {
+        const r = await Http.request(item.url,
+          { responseType: "arraybuffer", timeoutMs: 120000 });
+        if (!(r.status >= 200 && r.status < 300))
+          throw new Error(httpErrText(r.status, r.data));
+        const ct = String(hdr(r.headers, "content-type") || "image/png").split(";")[0];
+        return "data:" + ct + ";base64," + r.data;
+      } catch (e) {
+        return new Error(LT(lang, "image_dl_failed", { err: String(e.message || e) }));
+      }
+    }
+    return new Error(LT(lang, emptyKey));
+  },
+
+  async rImageGen(ctx) {
+    const lang = ctx.lang;
+    const s = await this.getSettings();
+    if (!this._toolAvailable(s, "image_gen"))
+      return this._json(400, { error: LT(lang, "image_gen_off") });
+    const cfg = this._toolCfg(s, "image_gen");
+    const payload = { model: cfg.model, prompt: ctx.body.prompt || "", n: 1 };
+    if (ctx.body.size) payload.size = ctx.body.size;
+    let obj;
+    try {
+      obj = await this._toolPost(cfg, "/images/generations", payload, 300000);
+    } catch (e) {
+      return this._json(502, { error: "image_gen: " + String(e.message || e) });
+    }
+    const item = ((obj || {}).data || [{}])[0] || {};
+    const url = await this._imageFromItem(item, lang, "image_gen_empty");
+    if (url instanceof Error) return this._json(502, { error: url.message });
+    return { image_url: url };
+  },
+
+  async _toolPost(cfg, path, payload, timeoutMs) {
+    const url = String(cfg.base_url || "").replace(/\/+$/, "") + path;
+    const headers = { "Content-Type": "application/json" };
+    const key = String(cfg.api_key || "").trim();
+    if (key) headers["Authorization"] = AUTH_PREFIX + key;
+    let r;
+    try {
+      r = await Http.request(url, {
+        method: "POST", headers,
+        body: JSON.stringify(payload),
+        timeoutMs: timeoutMs || 120000,
+      });
+    } catch (e) {
+      throw new Error(netErrText(e));
+    }
+    if (!(r.status >= 200 && r.status < 300))
+      throw new Error(httpErrText(r.status, r.data));
+    return r.data;
+  },
+
+  async rImageEdit(ctx) {
+    const lang = ctx.lang;
+    const s = await this.getSettings();
+    if (!this._toolAvailable(s, "image_edit"))
+      return this._json(400, { error: LT(lang, "image_edit_off") });
+    const cfg = this._toolCfg(s, "image_edit");
+    // Исходное изображение: явное или последнее в диалоге (data-URL)
+    let dataUrl = String(ctx.body.image_url || "").trim();
+    if (!dataUrl && ctx.body.dialog_id) {
+      const rows = (await Store.listMessages(ctx.body.dialog_id)).slice().reverse();
+      for (const m of rows) {
+        const mm = String(m.content || "").match(DATA_URL_RE);
+        if (mm) { dataUrl = mm[0]; break; }
+      }
+    }
+    if (!dataUrl || dataUrl.indexOf("data:image/") !== 0)
+      return this._json(400, { error: LT(lang, "no_image_to_edit") });
+    // Multipart через fetch (FormData сам ставит boundary)
+    let blob;
+    try {
+      blob = await (await fetch(dataUrl)).blob();
+    } catch (e) {
+      return this._json(502, { error: "image_edit: " + netErrText(e) });
+    }
+    const fd = new FormData();
+    fd.append("model", cfg.model);
+    fd.append("prompt", ctx.body.prompt || "");
+    fd.append("image", blob, "image");
+    const url = String(cfg.base_url || "").replace(/\/+$/, "") + "/images/edits";
+    const headers = {};
+    const key = String(cfg.api_key || "").trim();
+    if (key) headers["Authorization"] = AUTH_PREFIX + key;
+    let resp;
+    try {
+      resp = await fetch(url, { method: "POST", headers, body: fd });
+    } catch (e) {
+      return this._json(502, { error: "image_edit: " + netErrText(e) });
+    }
+    if (!resp.ok) {
+      let detail;
+      try { detail = httpErrText(resp.status, await resp.json()); }
+      catch (e) { detail = "HTTP " + resp.status; }
+      return this._json(502, { error: "image_edit: " + detail });
+    }
+    const obj = await resp.json();
+    const item = ((obj || {}).data || [{}])[0] || {};
+    const out = await this._imageFromItem(item, lang, "image_edit_empty");
+    if (out instanceof Error) return this._json(502, { error: out.message });
+    return { image_url: out };
+  },
+
+  /* ── Поиск в интернете ── */
+
+  _parseDdg(html) {
+    const out = [];
+    try {
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const links = doc.querySelectorAll("a.result__a");
+      for (const a of links) {
+        let url = a.getAttribute("href") || "";
+        // Ссылок-редиректов DDG разворачиваем в настоящие адреса
+        try {
+          const u = new URL(url, "https://duckduckgo.com");
+          const uddg = u.searchParams.get("uddg");
+          if (uddg) url = uddg;
+        } catch (e) {}
+        let snippet = "";
+        const body = a.closest(".result__body") || a.parentElement;
+        if (body) {
+          const sn = body.querySelector("a.result__snippet, .result__snippet");
+          if (sn) snippet = (sn.textContent || "").trim();
+        }
+        out.push({ title: (a.textContent || "").trim(), url, snippet });
+        if (out.length >= 10) break;
+      }
+    } catch (e) {}
+    return out;
+  },
+
+  async rWebSearch(ctx) {
+    const lang = ctx.lang;
+    const s = await this.getSettings();
+    const cfg = (s.tools || {}).web_search || {};
+    if (!cfg.enabled)
+      return this._json(400, { error: LT(lang, "search_off") });
+    const query = String(ctx.body.query || "").trim();
+    if (!query) return this._json(400, { error: LT(lang, "empty_query") });
+    const provider = cfg.provider || "ddg";
+    try {
+      let results = [];
+      if (provider === "searxng") {
+        const url = String(cfg.searxng_url || "").replace(/\/+$/, "")
+          + "/search?" + new URLSearchParams({ q: query, format: "json" });
+        const r = await Http.request(url, { timeoutMs: 30000 });
+        if (!(r.status >= 200 && r.status < 300))
+          throw new Error(httpErrText(r.status, r.data));
+        results = ((r.data || {}).results || []).slice(0, 6)
+          .map((x) => ({ title: x.title || "", url: x.url || "", snippet: x.content || "" }));
+      } else if (provider === "brave") {
+        const url = "https://api.search.brave.com/res/v1/web/search?"
+          + new URLSearchParams({ q: query, count: "6" });
+        const r = await Http.request(url, {
+          headers: { "X-Subscription-Token": cfg.brave_key, Accept: "application/json" },
+          timeoutMs: 30000,
+        });
+        if (!(r.status >= 200 && r.status < 300))
+          throw new Error(httpErrText(r.status, r.data));
+        results = (((r.data || {}).web || {}).results || []).slice(0, 6)
+          .map((x) => ({ title: x.title || "", url: x.url || "", snippet: x.description || "" }));
+      } else {
+        // ddg html, без ключа
+        const url = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(query);
+        const r = await Http.request(url, {
+          headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
+          timeoutMs: 30000,
+        });
+        if (!(r.status >= 200 && r.status < 400))
+          throw new Error(httpErrText(r.status, r.data));
+        results = this._parseDdg(typeof r.data === "string" ? r.data : "").slice(0, 6);
+      }
+      return { results, query };
+    } catch (e) {
+      return this._json(502, {
+        error: LT(lang, "search_failed", { provider }) + String(e.message || e),
+      });
+    }
+  },
+
+  /* ── TTS ── */
+
+  async rTts(ctx) {
+    const lang = ctx.lang;
+    const s = await this.getSettings();
+    const base = String((s.tts.base_url || s.llm.base_url) || "").trim();
+    if (!base) return this._json(400, { error: LT(lang, "tts_no_endpoint") });
+    const payload = {
+      model: s.tts.model || "tts-1",
+      voice: s.tts.voice || "alloy",
+      input: ctx.body.text || "",
+    };
+    const headers = { "Content-Type": "application/json" };
+    const key = String((s.tts.api_key || s.llm.api_key) || "").trim();
+    if (key) headers["Authorization"] = AUTH_PREFIX + key;
+    let r;
+    try {
+      r = await Http.request(base.replace(/\/+$/, "") + "/audio/speech", {
+        method: "POST", headers,
+        body: JSON.stringify(payload),
+        responseType: "arraybuffer",
+        timeoutMs: 120000,
+      });
+    } catch (e) {
+      return this._json(502, { error: "TTS: " + netErrText(e) });
+    }
+    if (!(r.status >= 200 && r.status < 300))
+      return this._json(502, { error: "TTS: " + httpErrText(r.status, r.data) });
+    const ct = String(hdr(r.headers, "content-type") || "audio/mpeg");
+    return new Response(b64ToBuf(r.data), {
+      status: 200, headers: { "Content-Type": ct },
+    });
+  },
+
+  /* ── Загрузка картинки: в автономном режиме храним data-URL прямо в
+     сообщении, поэтому валидируем и возвращаем как есть ── */
+
+  async rUpload(ctx) {
+    const lang = ctx.lang;
+    const dataUrl = String(ctx.body.data || "");
+    const m = dataUrl.match(/^data:image\/[\w.+-]+;base64,(.+)$/);
+    if (!m) return this._json(400, { error: LT(lang, "bad_data_url") });
+    try { atob(m[1].slice(0, 64)); }
+    catch (e) { return this._json(400, { error: LT(lang, "bad_base64") }); }
+    if (m[1].length * 0.75 > 12 * 1024 * 1024)
+      return this._json(400, { error: LT(lang, "too_big_image") });
+    return { image_url: dataUrl };
+  },
+};

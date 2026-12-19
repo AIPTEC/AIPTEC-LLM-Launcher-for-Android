@@ -9,21 +9,22 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <script>
-/* APK-обёртка (Capacitor): приложение работает тонким клиентом к серверу
-   на компьютере. В браузере этого блока нет.
+/* Режимы работы:
+   - APK (Capacitor): полностью автономный — вся логика (хранилище, запросы
+     к LLM, инструменты) выполняется внутри приложения. Сервер и ПК не нужны.
+   - Браузер: работает против локального сервера (run_server.bat).
    Нативность определяем по window.Capacitor (Capacitor 7 инжектирует его
    ПЕРЕД HTML страницы) и по схеме адреса: бандл APK отдаётся с
-   https://localhost. */
+   https://localhost. ?local=1 принудительно включает автономный режим
+   в браузере — для отладки. */
 (function () {
-  var native = !!(window.Capacitor || window.capacitor || window.nativeBus) ||
-    (location.protocol === "https:" && location.hostname === "localhost");
-  if (!native) return;
-  var q = new URLSearchParams(location.search);
-  if (q.get("setup") === "1" || q.get("native") === "1") return;
-  var url = null;
-  try { url = localStorage.getItem("llm_server_url"); } catch (e) {}
-  if (!url) { window.__LLM_SETUP__ = true; return; }
-  location.replace(url + (url.indexOf("?") >= 0 ? "&" : "?") + "native=1");
+  try {
+    var q = new URLSearchParams(location.search);
+    if (q.get("local") === "1") { window.__STANDALONE__ = true; return; }
+    var native = !!(window.Capacitor || window.capacitor || window.nativeBus) ||
+      (location.protocol === "https:" && location.hostname === "localhost");
+    if (native) window.__STANDALONE__ = true;
+  } catch (e) {}
 })();
 </script>
 <link rel="stylesheet" href="/css/styles.css">
@@ -297,6 +298,7 @@
         <div class="about-links">
           <a href="https://aiptec.pro" target="_blank" rel="noopener noreferrer" data-i18n="about.site">Сайт автора — aiptec.pro</a>
           <a href="https://t.me/freshoflash" target="_blank" rel="noopener noreferrer" data-i18n="about.channel">Телеграм-канал автора — @freshoflash</a>
+          <a href="mailto:aiptec@proton.me" data-i18n="about.email">Почта автора — aiptec@proton.me</a>
         </div>
       </div>
     </section>
@@ -331,6 +333,9 @@
 <script src="/vendor/dompurify.min.js"></script>
 <script src="/js/icons.js"></script>
 <script src="/js/i18n.js"></script>
+<script src="/js/store.js"></script>
+<script src="/js/local.js"></script>
+<script src="/js/backend.js"></script>
 <script src="/js/api.js"></script>
 <script src="/js/render.js"></script>
 <script src="/js/lock.js"></script>

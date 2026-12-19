@@ -16,9 +16,7 @@ const App = {
       this.showSetup();
       return;
     }
-    if (window.Capacitor || window.capacitor || window.nativeBus) {
-      this.$("native-server-block").classList.remove("hidden");
-    }
+    // В автономном режиме (APK) сервер не нужен — native-server-block скрыт.
     let st;
     try {
       st = await API.get("/api/state");
@@ -54,6 +52,14 @@ const App = {
     await Promise.all([this.loadDialogs(), Settings.load().catch(() => {})]);
     this.showView("chat");
     this.updateModelBadge();
+    if (window.__STANDALONE__) {
+      // Первый запуск в автономном режиме: сразу просим настроить endpoint
+      const llm = (Settings.data && Settings.data.llm) || {};
+      if (!llm.base_url || !llm.model) {
+        this.showView("settings");
+        toast(t("setup.first_run"));
+      }
+    }
   },
 
   /* ── APK: подключение к серверу на компьютере ── */

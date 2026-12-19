@@ -186,12 +186,14 @@ const I18N = {
     "about.text2": "Все данные — диалоги, настройки и ключи — хранятся только на устройстве, в локальной базе. Без аккаунтов и облаков.",
     "about.site": "Сайт автора — aiptec.pro",
     "about.channel": "Телеграм-канал автора — @freshoflash",
+    "about.email": "Почта автора — aiptec@proton.me",
 
     "code.copy": "Copy",
     "code.fail": "ошибка",
 
     "setup.hint": "Подключение к серверу",
     "setup.tip": "Сервер запускается на компьютере: run_server.bat. Адрес — IP компьютера в сети, например http://192.168.1.50:8070",
+    "setup.first_run": "Приложение готово к работе — укажи адрес эндпоинта и модель своей LLM и нажми «Сохранить».",
     "setup.connect": "Подключиться",
     "setup.checking": "Подключаюсь…",
     "setup.fail": "Не удалось подключиться: {err}",
@@ -382,12 +384,14 @@ const I18N = {
     "about.text2": "All data — chats, settings and keys — is stored only on the device, in a local database. No accounts, no clouds.",
     "about.site": "Author's site — aiptec.pro",
     "about.channel": "Author's Telegram channel — @freshoflash",
+    "about.email": "Author's email — aiptec@proton.me",
 
     "code.copy": "Copy",
     "code.fail": "error",
 
     "setup.hint": "Connect to server",
     "setup.tip": "The server runs on your computer: run_server.bat. The address is the computer's IP on your network, e.g. http://192.168.1.50:8070",
+    "setup.first_run": "The app is ready — set your LLM endpoint address and model, then tap “Save”.",
     "setup.connect": "Connect",
     "setup.checking": "Connecting…",
     "setup.fail": "Connection failed: {err}",

@@ -58,13 +58,27 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
+    def _cors(self):
+        # Для отладки в браузере (?local=1): WebView-страница ходит на mock
+        # с другого порта. В APK CORS обходится нативным CapacitorHttp.
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
     def _json(self, code, obj):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        self._cors()
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
@@ -101,6 +115,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
+                self._cors()
                 self.end_headers()
                 words = text.split(" ")
                 for i in range(0, len(words), 3):
@@ -132,6 +147,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/audio/speech":
             self.send_response(200)
             self.send_header("Content-Type", "audio/mpeg")
+            self._cors()
+            self.end_headers()
             self.wfile.write(b"ID3 mock audio")
             return
 
