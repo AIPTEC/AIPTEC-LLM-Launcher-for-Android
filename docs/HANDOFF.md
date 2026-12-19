@@ -128,6 +128,19 @@ Mock понимает слова-триггеры в сообщении: «те�
   исключать их селекторами по type.
 - taskkill в этом git-bash не пробивает флаги `//F` — убивать процессы через
   `python -c "import os,signal; os.kill(pid, signal.SIGTERM)"`.
+- **Capacitor 7 инжектирует глобал `window.Capacitor` (заглавная C!)**, не
+  `window.capacitor`. Детект «мы в APK» проверен на живом телефоне: из-за
+  строчной буквы обёртка вела себя как браузер, лезла за /api/state в свой
+  бандл и падала на `st.theme` (null). Надёжный детект:
+  `window.Capacitor || (location.protocol==="https:" && location.hostname==="localhost")`
+  (бандл APK отдаётся с https://localhost; JSInjector ставит window.Capacitor
+  ПЕРЕД HTML, так что тайминг не проблема).
+- http://-запросы из WebView на https://localhost (экран setup) — mixed
+  content; в capacitor.config.json нужно `"android": {"allowMixedContent": true}`
+  (по умолчанию false → fetch молча блокируется).
+- Сервер, запущенный через Popen из execute_code, может умереть после сессии —
+  для постоянных проверок запускать с логом в data/server.log и перепроверять
+  curl-ом перед выдачей APK владельцу.
 
 ## Структура данных
 
