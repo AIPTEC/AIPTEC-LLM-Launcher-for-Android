@@ -79,6 +79,10 @@ input, textarea, select {
   width: 100%;
 }
 input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); }
+/* Радио-кнопки и чекбоксы не растягиваем на всю ширину (баг с «овалом») */
+input[type="radio"], input[type="checkbox"] {
+  width: auto; accent-color: var(--accent);
+}
 
 #app { display: flex; height: 100vh; }
 
@@ -357,24 +361,35 @@ fieldset label.tool-enabled {
   display: flex; align-items: center; justify-content: center;
 }
 .lock-box { text-align: center; }
-.lock-logo { font-size: 20px; font-weight: 700; margin-bottom: 24px; }
-.lock-dots { display: flex; gap: 14px; justify-content: center; margin-bottom: 10px; }
+.lock-logo {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  font-size: 17px; font-weight: 600; color: var(--fg-muted);
+  margin-bottom: 30px;
+}
+.lock-dots { display: flex; gap: 16px; justify-content: center; margin-bottom: 12px; }
 .lock-dots .dot {
-  width: 16px; height: 16px; border-radius: 50%;
+  width: 14px; height: 14px; border-radius: 50%;
   border: 2px solid var(--fg-muted);
+  transition: background .12s, border-color .12s;
 }
 .lock-dots .dot.filled { background: var(--accent); border-color: var(--accent); }
+.lock-hint { color: var(--fg-muted); font-size: 14px; margin-bottom: 6px; }
 .lock-error { color: var(--danger); font-size: 13px; min-height: 20px; margin-bottom: 8px; }
 .keypad {
-  display: grid; grid-template-columns: repeat(3, 72px);
-  gap: 12px; justify-content: center;
+  display: grid; grid-template-columns: repeat(3, 84px);
+  gap: 6px; justify-content: center;
 }
 .keypad button {
-  height: 64px; font-size: 22px; border-radius: 14px;
-  background: var(--bg-panel); box-shadow: var(--shadow);
+  height: 72px; font-size: 28px; font-weight: 500;
+  background: transparent; border-radius: 50%; color: var(--fg);
 }
 .keypad button:hover { background: var(--bg-hover); }
-.keypad .key-fn { font-size: 16px; color: var(--fg-muted); }
+.keypad button:active { transform: scale(.95); }
+.keypad .key-fn {
+  display: flex; align-items: center; justify-content: center;
+  color: var(--fg-muted);
+}
+.key-empty { visibility: hidden; }
 
 /* ═══════════ Тост и модалка ═══════════ */
 
@@ -410,3 +425,36 @@ fieldset label.tool-enabled {
   #sidebar.open { transform: translateX(0); }
   .only-mobile { display: block; width: 36px; height: 36px; font-size: 18px; }
 }
+
+/* ═══════════ Иконки, темы, размышление, результаты проверки ═══════════ */
+
+.ic { vertical-align: -3px; flex-shrink: 0; }
+.logo { display: inline-flex; align-items: center; gap: 8px; }
+.sidebar-footer button {
+  display: inline-flex; align-items: center; gap: 7px;
+}
+.chat-actions button, .msg-actions button, .memory-item button {
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.theme-opt {
+  display: flex; align-items: center; gap: 10px;
+  padding: 7px 4px; border-radius: 8px; cursor: pointer; margin: 0;
+}
+.theme-opt:hover { background: var(--bg-hover); }
+.reasoning-block { margin: 0 0 6px; }
+.reasoning-toggle {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 12px; color: var(--fg-muted);
+  border: 1px solid var(--border); border-radius: 999px;
+  padding: 4px 10px; background: var(--bg-panel);
+}
+.reasoning-toggle:hover { background: var(--bg-hover); }
+.reasoning-text {
+  margin-top: 6px; padding: 8px 10px;
+  border-left: 3px solid var(--border);
+  color: var(--fg-muted); font-size: 13px; white-space: pre-wrap;
+  max-height: 240px; overflow-y: auto;
+}
+.check-line { font-size: 13px; margin: 2px 0; }
+.check-line.ok { color: var(--accent); }
+.check-line.err { color: var(--danger); }

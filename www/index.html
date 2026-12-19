@@ -11,16 +11,17 @@
 <!-- ══════════ ЭКРАН БЛОКИРОВКИ ══════════ -->
 <div id="lock-screen" class="hidden">
   <div class="lock-box">
-    <div class="lock-logo">🔒 Мой LLM</div>
+    <div class="lock-logo"><span data-icon="lock" data-icon-size="20"></span> Мой LLM</div>
     <div id="lock-dots" class="lock-dots"></div>
+    <div class="lock-hint">Введите ПИН-код</div>
     <div id="lock-error" class="lock-error"></div>
     <div class="keypad">
       <button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button>
       <button data-key="4">4</button><button data-key="5">5</button><button data-key="6">6</button>
       <button data-key="7">7</button><button data-key="8">8</button><button data-key="9">9</button>
-      <button data-key="clear" class="key-fn">C</button>
+      <span class="key-empty" aria-hidden="true"></span>
       <button data-key="0">0</button>
-      <button data-key="back" class="key-fn">⌫</button>
+      <button data-key="back" class="key-fn" title="Удалить"><span data-icon="backspace" data-icon-size="24"></span></button>
     </div>
   </div>
 </div>
@@ -29,16 +30,16 @@
 <div id="app" class="hidden">
   <aside id="sidebar">
     <div class="sidebar-header">
-      <span class="logo">💬 Мой LLM</span>
-      <button id="btn-new-chat" title="Новый диалог">＋</button>
+      <span class="logo"><span data-icon="chat"></span> Мой LLM</span>
+      <button id="btn-new-chat" title="Новый диалог"><span data-icon="plus"></span></button>
     </div>
     <input id="dialog-search" type="search" placeholder="Поиск по диалогам…" autocomplete="off">
     <nav id="dialog-list" aria-label="Список диалогов"></nav>
     <div class="sidebar-footer">
-      <button data-view="settings" title="Настройки">⚙️ Настройки</button>
-      <button data-view="memory" title="Память">🧠 Память</button>
-      <button id="btn-voice-call" title="Голосовой вызов">📞 Вызов</button>
-      <button id="btn-lock" title="Заблокировать">🔒</button>
+      <button data-view="settings" title="Настройки"><span data-icon="sliders"></span> Настройки</button>
+      <button data-view="memory" title="Память"><span data-icon="database"></span> Память</button>
+      <button id="btn-voice-call" title="Голосовой вызов"><span data-icon="phone"></span> Вызов</button>
+      <button id="btn-lock" title="Заблокировать"><span data-icon="lock"></span></button>
     </div>
   </aside>
 
@@ -46,39 +47,39 @@
     <!-- ── Чат ── -->
     <section id="view-chat">
       <header class="chat-header">
-        <button id="btn-sidebar" class="only-mobile">☰</button>
+        <button id="btn-sidebar" class="only-mobile" title="Меню"><span data-icon="menu"></span></button>
         <h2 id="chat-title">Новый диалог</h2>
         <span id="chat-model" class="chat-model"></span>
         <div class="chat-actions">
-          <button id="btn-rename" title="Переименовать">✏️</button>
-          <button id="btn-archive" title="В архив / из архива">📦</button>
-          <button id="btn-delete" title="Удалить диалог">🗑️</button>
+          <button id="btn-rename" title="Переименовать"><span data-icon="pencil"></span></button>
+          <button id="btn-archive" title="В архив / из архива"><span data-icon="archive"></span></button>
+          <button id="btn-delete" title="Удалить диалог"><span data-icon="trash"></span></button>
         </div>
       </header>
       <div id="messages"></div>
       <div id="composer">
         <textarea id="input" rows="1"
           placeholder="Напиши сообщение… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
-        <button id="btn-attach" title="Прикрепить изображение">📎</button>
+        <button id="btn-attach" title="Прикрепить изображение"><span data-icon="paperclip"></span></button>
         <input id="attach-file" type="file" accept="image/*" class="hidden">
-        <button id="btn-mic" class="hidden" title="Голосовой ввод">🎙️</button>
-        <button id="btn-send" title="Отправить">➤</button>
+        <button id="btn-mic" class="hidden" title="Голосовой ввод"><span data-icon="mic"></span></button>
+        <button id="btn-send" title="Отправить"><span data-icon="arrow-up"></span></button>
       </div>
     </section>
 
     <!-- ── Настройки ── -->
     <section id="view-settings" class="hidden">
       <header class="view-header">
-        <button class="btn-back">←</button>
+        <button class="btn-back" title="Назад"><span data-icon="chevron-left"></span></button>
         <h2>Настройки</h2>
       </header>
       <div class="view-body">
         <fieldset>
           <legend>Тема оформления</legend>
-          <label><input type="radio" name="theme" value="system"> Системная</label>
-          <label><input type="radio" name="theme" value="dark"> Тёмная</label>
-          <label><input type="radio" name="theme" value="light"> Светлая</label>
-          <label><input type="radio" name="theme" value="gray"> Серая</label>
+          <label class="theme-opt"><input type="radio" name="theme" value="system"> Системная</label>
+          <label class="theme-opt"><input type="radio" name="theme" value="dark"> Тёмная</label>
+          <label class="theme-opt"><input type="radio" name="theme" value="light"> Светлая</label>
+          <label class="theme-opt"><input type="radio" name="theme" value="gray"> Серая</label>
         </fieldset>
 
         <fieldset>
@@ -93,8 +94,11 @@
             <input id="set-model" type="text" placeholder="например: gpt-oss-20b / llama-3.1-8b">
           </label>
           <label>Максимальный контекст (токенов)
-            <input id="set-max-context" type="number" min="1024" step="1024">
+            <input id="set-max-context" type="number" min="1024" max="32768" step="1024">
           </label>
+          <p class="hint">Для обычных диалогов рекомендуется 8192 — быстро и
+            хватает с запасом. Максимум 32768: слишком большой контекст
+            заметно замедляет ответы.</p>
           <button id="btn-check-llm" class="btn-secondary">Проверить соединение</button>
           <span id="llm-check-result" class="check-result"></span>
         </fieldset>
@@ -122,7 +126,7 @@
 
           <div class="tool-block">
             <label class="tool-enabled">
-              <input id="set-igen-enabled" type="checkbox"> Генерация изображений
+              <input id="set-igen-enabled" type="checkbox" checked> Генерация изображений
             </label>
             <label>Endpoint <input id="set-igen-base" type="text" placeholder="наследуется от LLM"></label>
             <label>Ключ <input id="set-igen-key" type="password" autocomplete="off"></label>
@@ -131,7 +135,7 @@
 
           <div class="tool-block">
             <label class="tool-enabled">
-              <input id="set-iedit-enabled" type="checkbox"> Редактирование изображений
+              <input id="set-iedit-enabled" type="checkbox" checked> Редактирование изображений
             </label>
             <label>Endpoint <input id="set-iedit-base" type="text" placeholder="наследуется от LLM"></label>
             <label>Ключ <input id="set-iedit-key" type="password" autocomplete="off"></label>
@@ -140,7 +144,7 @@
 
           <div class="tool-block">
             <label class="tool-enabled">
-              <input id="set-search-enabled" type="checkbox"> Web-search (поиск в интернете)
+              <input id="set-search-enabled" type="checkbox" checked> Web-search (поиск в интернете)
             </label>
             <label>Провайдер
               <select id="set-search-provider">
@@ -176,7 +180,8 @@
         <fieldset>
           <legend>Безопасность (ПИН-код)</legend>
           <p class="hint">ПИН от 3 до 8 цифр — защита интерфейса при открытии
-            приложения. Хранится в виде хеша.</p>
+            приложения. Хранится в виде хеша. Запомни длину: на экране входа
+            будет ровно столько кружков.</p>
           <div id="pin-current-block" class="hidden">
             <label>Текущий ПИН <input id="set-pin-current" type="password"
               inputmode="numeric" maxlength="8" autocomplete="off"></label>
@@ -201,7 +206,7 @@
     <!-- ── Память ── -->
     <section id="view-memory" class="hidden">
       <header class="view-header">
-        <button class="btn-back">←</button>
+        <button class="btn-back" title="Назад"><span data-icon="chevron-left"></span></button>
         <h2>Память · факты о пользователе</h2>
       </header>
       <div class="view-body">
@@ -219,7 +224,7 @@
     <!-- ── Архив ── -->
     <section id="view-archive" class="hidden">
       <header class="view-header">
-        <button class="btn-back">←</button>
+        <button class="btn-back" title="Назад"><span data-icon="chevron-left"></span></button>
         <h2>Архив диалогов</h2>
       </header>
       <div class="view-body">
@@ -230,7 +235,7 @@
     <!-- ── Результаты поиска ── -->
     <section id="view-search" class="hidden">
       <header class="view-header">
-        <button class="btn-back">←</button>
+        <button class="btn-back" title="Назад"><span data-icon="chevron-left"></span></button>
         <h2>Поиск</h2>
       </header>
       <div class="view-body">
@@ -255,6 +260,7 @@
 
 <script src="/vendor/marked.min.js"></script>
 <script src="/vendor/dompurify.min.js"></script>
+<script src="/js/icons.js"></script>
 <script src="/js/api.js"></script>
 <script src="/js/render.js"></script>
 <script src="/js/lock.js"></script>

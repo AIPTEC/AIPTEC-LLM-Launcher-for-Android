@@ -187,6 +187,15 @@ def merge_settings(partial):
         return out
 
     merged = rec(current, partial)
+    # Потолок контекста: не даём просить у модели больше 32k токенов —
+    # огромный контекст заметно замедляет ответы, особенно на телефоне.
+    llm = dict(merged.get("llm") or {})
+    try:
+        mc = int(llm.get("max_context") or 8192)
+    except (TypeError, ValueError):
+        mc = 8192
+    llm["max_context"] = max(1024, min(32768, mc))
+    merged["llm"] = llm
     conn = db()
     for k, v in merged.items():
         conn.execute(
@@ -223,6 +232,10 @@ def set_pin(pin, current=None):
     conn.execute(
         "INSERT INTO settings(key, value) VALUES ('pin_hash', ?) "
         "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(h),))
+    conn.execute(
+        "INSERT INTO settings(key, value) VALUES ('pin_len', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (json.dumps(len(pin)),))
     conn.commit()
     conn.close()
     return True, "ok"
@@ -240,7 +253,8 @@ def remove_pin(current):
     if not verify_pin(current or ""):
         return False, "Неверный ПИН-код"
     conn = db()
-    conn.execute("DELETE FROM settings WHERE key IN ('pin_hash', 'pin_salt')")
+    conn.execute(
+        "DELETE FROM settings WHERE key IN ('pin_hash', 'pin_salt', 'pin_len')")
     conn.commit()
     conn.close()
     return True, "ok"
@@ -592,7 +606,18 @@ def handle_chat(handler, body):
                     choices = obj.get("choices") or []
                     if not choices:
                         continue
-                    delta = (choices[0].get("delta") or {}).get("content")
+                    d = choices[0].get("delta") or {}
+                    # «Размышление» думающих моделей идёт отдельным полем —
+                    # в основной текст не попадает, но клиенту показывается.
+                    reason = (d.get("reasoning_content") or d.get("reasoning")
+                              or d.get("thinking") or "")
+                    if isinstance(reason, str) and reason:
+                        try:
+                            sse.send({"type": "reasoning", "text": reason})
+                        except (BrokenPipeError, ConnectionResetError):
+                            client_gone = True
+                            break
+                    delta = d.get("content")
                     if delta:
                         accumulated.append(delta)
                         try:
@@ -602,7 +627,12 @@ def handle_chat(handler, body):
                             break
             else:
                 obj = json.load(resp)
-                delta = obj["choices"][0]["message"].get("content") or ""
+                msg = obj["choices"][0].get("message") or {}
+                reason = (msg.get("reasoning_content") or msg.get("reasoning")
+                          or msg.get("thinking") or "")
+                if isinstance(reason, str) and reason:
+                    sse.send({"type": "reasoning", "text": reason})
+                delta = msg.get("content") or ""
                 if delta:
                     accumulated.append(delta)
                     sse.send({"type": "delta", "text": delta})
@@ -844,28 +874,25 @@ def tool_web_search(handler, body, s):
 
 
 def tool_check(handler, s):
-    """Проверка доступности инструментов: возвращает статус по каждому."""
+    """Проверка доступности инструментов: честный статус по каждому.
+
+    Статусы разделены: выключен / не настроен / доступен / ошибка.
+    Никаких противоречивых «крестик + ок» быть не должно.
+    """
     out = {}
     for name in ("image_gen", "image_edit", "web_search"):
-        if not tool_available(s, name):
-            out[name] = {"ok": False, "detail": "выключен или не настроен"}
+        t = s["tools"].get(name) or {}
+        if not t.get("enabled"):
+            out[name] = {"ok": False, "detail": "выключен в настройках"}
             continue
-        if name == "web_search":
-            try:
-                cfg = s["tools"]["web_search"]
-                if cfg.get("provider") == "ddg":
-                    url = "https://html.duckduckgo.com/html/?q=test"
-                    req = urllib.request.Request(url, headers={
-                        "User-Agent": "Mozilla/5.0"})
-                    with urllib.request.urlopen(req, timeout=15) as r:
-                        ok = r.status == 200
-                else:
-                    ok = True  # searxng/brave проверим при первом реальном запросе
-                out[name] = {"ok": ok, "detail": "ok"}
-            except Exception as e:
-                out[name] = {"ok": False, "detail": str(e)[:200]}
-        else:
+        if name in ("image_gen", "image_edit"):
             cfg = tool_cfg(s, name)
+            if not (cfg.get("base_url") or "").strip() or \
+                    not (cfg.get("model") or "").strip():
+                out[name] = {"ok": False,
+                             "detail": "не настроен: укажи endpoint и модель "
+                                       "(или настрой основную LLM)"}
+                continue
             try:
                 url = cfg["base_url"].rstrip("/") + "/models"
                 headers = {}
@@ -873,10 +900,39 @@ def tool_check(handler, s):
                     headers["Authorization"] = auth_header(cfg["api_key"])
                 req = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(req, timeout=15) as r:
-                    ok = r.status == 200
-                out[name] = {"ok": ok, "detail": "endpoint доступен"}
+                    out[name] = {"ok": 200 <= r.status < 400,
+                                 "detail": "доступен (HTTP %d)" % r.status}
             except Exception as e:
-                out[name] = {"ok": False, "detail": upstream_error_text(e)[:200]}
+                out[name] = {"ok": False,
+                             "detail": upstream_error_text(e)[:200]}
+        else:
+            cfg = s["tools"]["web_search"]
+            prov = cfg.get("provider", "ddg")
+            if prov == "searxng" and not (cfg.get("searxng_url") or "").strip():
+                out[name] = {"ok": False,
+                             "detail": "не настроен: укажи URL SearXNG"}
+                continue
+            if prov == "brave" and not (cfg.get("brave_key") or "").strip():
+                out[name] = {"ok": False, "detail": "не настроен: нужен ключ Brave"}
+                continue
+            if prov != "ddg":
+                out[name] = {"ok": True,
+                             "detail": "настроен (проверим при первом запросе)"}
+                continue
+            try:
+                url = "https://html.duckduckgo.com/html/?q=test"
+                req = urllib.request.Request(url, headers={
+                    "User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(req, timeout=15) as r:
+                    ok = 200 <= r.status < 400
+                    code = r.status
+                out[name] = {
+                    "ok": ok,
+                    "detail": ("доступен (HTTP %d)" % code) if ok
+                    else ("неожиданный ответ: HTTP %d" % code)}
+            except Exception as e:
+                out[name] = {"ok": False,
+                             "detail": "недоступен: " + str(e)[:160]}
     return json_resp(handler, 200, out)
 
 
@@ -1001,6 +1057,7 @@ class Handler(BaseHTTPRequestHandler):
             s = get_settings()
             return json_resp(self, 200, {
                 "has_pin": bool(s.get("pin_hash")),
+                "pin_len": s.get("pin_len"),
                 "theme": s.get("theme", "system"),
                 "fts": HAS_FTS,
                 "version": "0.1",

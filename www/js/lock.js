@@ -1,13 +1,19 @@
-/* Экран блокировки: ПИН-код с экранного числового ключа */
+/* Экран блокировки: ПИН-код с экранного числового ключа.
+   Если длина ПИН-кода известна (pin_len из /api/state), рисуем ровно
+   столько кружков и отправляем код сразу после последней цифры —
+   как в банковских приложениях. Иначе — фоновый режим: автоотправка
+   после паузы (минимум 3 цифры). */
 "use strict";
 
 const Lock = {
   pin: "",
+  target: 0,       // ожидаемая длина ПИН-кода (0 = неизвестна)
   maxLen: 8,
   _timer: null,
 
   show() {
     this.pin = "";
+    this.target = (window.App && App.state && App.state.pin_len) || 0;
     clearTimeout(this._timer);
     document.getElementById("lock-screen").classList.remove("hidden");
     document.getElementById("app").classList.add("hidden");
@@ -24,7 +30,7 @@ const Lock = {
   renderDots() {
     const box = document.getElementById("lock-dots");
     box.innerHTML = "";
-    const count = Math.max(this.pin.length, 1);
+    const count = Math.max(this.target, this.pin.length, 1);
     for (let i = 0; i < count; i++) {
       const d = document.createElement("div");
       d.className = "dot" + (i < this.pin.length ? " filled" : "");
@@ -34,19 +40,22 @@ const Lock = {
 
   key(k) {
     const err = document.getElementById("lock-error");
-    if (k === "clear") {
-      this.pin = "";
-    } else if (k === "back") {
+    if (k === "back") {
       this.pin = this.pin.slice(0, -1);
-    } else if (this.pin.length < this.maxLen) {
+    } else if (/^[0-9]$/.test(k) && this.pin.length < this.maxLen) {
       this.pin += k;
       err.textContent = "";
+    } else {
+      return;
     }
     this.renderDots();
     clearTimeout(this._timer);
-    // Автоотправка: минимум 3 цифры, пауза 600 мс после последнего нажатия
-    if (this.pin.length >= 3) {
-      this._timer = setTimeout(() => this.submit(), 600);
+    if (this.target && this.pin.length >= this.target) {
+      // длина известна — отправляем сразу после последней цифры
+      this.submit();
+    } else if (!this.target && this.pin.length >= 3) {
+      // длина неизвестна — автоотправка после паузы
+      this._timer = setTimeout(() => this.submit(), 700);
     }
   },
 
@@ -71,5 +80,21 @@ const Lock = {
 (function initLockKeypad() {
   document.querySelectorAll(".keypad button").forEach((btn) => {
     btn.addEventListener("click", () => Lock.key(btn.dataset.key));
+  });
+  // Физическая клавиатура (браузерная версия на ПК)
+  document.addEventListener("keydown", (e) => {
+    const lock = document.getElementById("lock-screen");
+    if (!lock || lock.classList.contains("hidden")) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (/^[0-9]$/.test(e.key)) {
+      Lock.key(e.key);
+      e.preventDefault();
+    } else if (e.key === "Backspace") {
+      Lock.key("back");
+      e.preventDefault();
+    } else if (e.key === "Enter" && Lock.pin.length >= 3) {
+      Lock.submit();
+      e.preventDefault();
+    }
   });
 })();

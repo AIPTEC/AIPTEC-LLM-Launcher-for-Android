@@ -254,6 +254,8 @@ class TestAPI(unittest.TestCase):
         code, r = jreq("POST", "/api/pin/set",
                        {"pin": "5678", "current": "1234"})
         self.assertTrue(r["ok"], r)
+        code, st = jreq("GET", "/api/state")
+        self.assertEqual(st.get("pin_len"), 4)
         code, r = jreq("POST", "/api/pin/remove", {"current": "5678"})
         self.assertTrue(r["ok"], r)
         code, st = jreq("GET", "/api/state")
@@ -324,6 +326,20 @@ class TestAPI(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertIn("image_gen", r)
         self.assertIn("web_search", r)
+        # Честный статус: выключенный инструмент — «выключен»,
+        # без противоречивого «ок».
+        jreq("POST", "/api/settings",
+             {"tools": {"web_search": {"enabled": False}}})
+        code, r = jreq("GET", "/api/tools/check")
+        self.assertFalse(r["web_search"]["ok"])
+        self.assertIn("выключен", r["web_search"]["detail"])
+        jreq("POST", "/api/settings",
+             {"tools": {"web_search": {"enabled": True}}})
+        # Контекст ограничен потолком 32k
+        code, s = jreq("POST", "/api/settings",
+                       {"llm": {"max_context": 999999}})
+        self.assertEqual(s["llm"]["max_context"], 32768)
+        jreq("POST", "/api/settings", {"llm": {"max_context": 8192}})
 
 
 if __name__ == "__main__":

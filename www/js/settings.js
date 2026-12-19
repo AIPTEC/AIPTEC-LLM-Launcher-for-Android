@@ -62,7 +62,8 @@ const Settings = {
         base_url: this.$("set-base-url").value.trim(),
         api_key: this.$("set-api-key").value.trim(),
         model: this.$("set-model").value.trim(),
-        max_context: parseInt(this.$("set-max-context").value, 10) || 8192,
+        max_context: Math.min(32768, Math.max(1024,
+          parseInt(this.$("set-max-context").value, 10) || 8192)),
       },
       profile: {
         name: this.$("set-name").value.trim(),
@@ -140,8 +141,9 @@ const Settings = {
       const r = await API.get("/api/tools/check");
       const names = { image_gen: "Генерация", image_edit: "Редактирование", web_search: "Поиск" };
       el.innerHTML = Object.entries(r).map(([k, v]) =>
-        (v.ok ? "✓ " : "✗ ") + names[k] + " — " + escapeHtml(v.detail)
-      ).join("<br>");
+        '<div class="check-line ' + (v.ok ? "ok" : "err") + '">' +
+        (v.ok ? "✓ " : "✗ ") + names[k] + " — " + escapeHtml(v.detail) + "</div>"
+      ).join("");
       el.className = "check-result";
     } catch (e) {
       el.textContent = "✗ " + e.message;
@@ -165,7 +167,8 @@ const Settings = {
       const r = await API.post("/api/pin/set", { pin: np, current: cur || null });
       if (r.ok) {
         App.state.has_pin = true;
-        toast("🔒 ПИН-код сохранён");
+        App.state.pin_len = np.length;
+        toast("ПИН-код сохранён");
         this.load();
       } else {
         toast(r.message || "Не получилось");
@@ -185,6 +188,7 @@ const Settings = {
       const r = await API.post("/api/pin/remove", { current: cur });
       if (r.ok) {
         App.state.has_pin = false;
+        App.state.pin_len = null;
         toast("ПИН-код удалён");
         this.load();
       } else {

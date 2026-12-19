@@ -77,7 +77,8 @@ const Chat = {
       const card = document.createElement("div");
       card.className = "msg-error";
       card.innerHTML =
-        '<div class="err-text">⚠️ ' + escapeHtml(m.error_text || "Ошибка генерации") + "</div>";
+        '<div class="err-text">' + icon("alert-triangle", 15) + " " +
+        escapeHtml(m.error_text || "Ошибка генерации") + "</div>";
       const retry = document.createElement("button");
       retry.textContent = "Повторить";
       retry.addEventListener("click", () => this.regenerate());
@@ -104,30 +105,30 @@ const Chat = {
     actions.className = "msg-actions";
 
     const copyBtn = document.createElement("button");
-    copyBtn.textContent = "📋 Копировать";
+    copyBtn.innerHTML = icon("copy", 15) + " Копировать";
     copyBtn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(m.content);
-        copyBtn.textContent = "✓ Скопировано";
-        setTimeout(() => { copyBtn.textContent = "📋 Копировать"; }, 1200);
+        copyBtn.innerHTML = icon("check", 15) + " Скопировано";
+        setTimeout(() => { copyBtn.innerHTML = icon("copy", 15) + " Копировать"; }, 1200);
       } catch (e) { toast("Не скопировалось"); }
     });
     actions.appendChild(copyBtn);
 
     if (m.role === "assistant") {
       const speakBtn = document.createElement("button");
-      speakBtn.textContent = "🔊 Озвучить";
+      speakBtn.innerHTML = icon("volume", 15) + " Озвучить";
       speakBtn.addEventListener("click", () => Voice.speak(m.content));
       actions.appendChild(speakBtn);
 
       if (isLastAssistant) {
         const againBtn = document.createElement("button");
-        againBtn.textContent = "🔄 Повторить генерацию";
+        againBtn.innerHTML = icon("refresh", 15) + " Повторить генерацию";
         againBtn.addEventListener("click", () => this.regenerate());
         actions.appendChild(againBtn);
 
         const contBtn = document.createElement("button");
-        contBtn.textContent = "⏩ Продолжить ответ";
+        contBtn.innerHTML = icon("chevrons-right", 15) + " Продолжить ответ";
         contBtn.addEventListener("click", () => this.continueLast());
         actions.appendChild(contBtn);
       }
@@ -146,19 +147,19 @@ const Chat = {
       return card;
     }
     if (!data.ok) {
-      card.innerHTML = "⚠️ Инструмент «" + escapeHtml(data.tool) +
+      card.innerHTML = icon("alert-triangle", 15) + " Инструмент «" + escapeHtml(data.tool) +
         "» не сработал: " + escapeHtml(data.error || "неизвестная ошибка") +
         "<br><span class='hint'>Модель увидит эту ошибку и сообщит о ней честно.</span>";
       return card;
     }
     if (data.image_url) {
-      card.innerHTML = "🖼️ " + escapeHtml(data.tool) +
+      card.innerHTML = icon("image", 15) + " " + escapeHtml(data.tool) +
         (data.prompt ? ": " + escapeHtml(data.prompt) : "") +
       '<img src="' + escapeHtml(data.image_url) + '" alt="изображение инструмента">';
       return card;
     }
     if (data.results) {
-      let html = "🔎 Поиск «" + escapeHtml(data.query || "") + "\"";
+      let html = icon("search", 15) + " Поиск «" + escapeHtml(data.query || "") + "\"";
       if (!data.results.length) html += " — ничего не найдено";
       for (const r of data.results.slice(0, 5)) {
         html += '<div class="search-hit"><a href="' + escapeHtml(r.url) +
@@ -220,6 +221,49 @@ const Chat = {
     wrap.appendChild(statusEl);
     box.appendChild(wrap);
 
+    // Блок «Размышление» для думающих моделей — свёрнут по умолчанию,
+    // чтобы долгие внутренние монологи не мозолили глаза.
+    let reasoningText = "";
+    let reasoningBox = null;
+    let reasoningEl = null;
+    let rScheduled = false;
+    let rLast = 0;
+    const renderReasoning = () => {
+      rScheduled = false;
+      rLast = Date.now();
+      if (!reasoningBox) {
+        reasoningBox = document.createElement("div");
+        reasoningBox.className = "reasoning-block";
+        const tog = document.createElement("button");
+        tog.type = "button";
+        tog.className = "reasoning-toggle";
+        reasoningEl = document.createElement("div");
+        reasoningEl.className = "reasoning-text hidden";
+        tog.addEventListener("click", () => reasoningEl.classList.toggle("hidden"));
+        reasoningBox.appendChild(tog);
+        reasoningBox.appendChild(reasoningEl);
+        wrap.insertBefore(reasoningBox, bubble);
+      }
+      reasoningBox.firstChild.innerHTML =
+        icon("zap", 14) + " Размышление — нажми, чтобы раскрыть";
+      reasoningEl.textContent = reasoningText;
+    };
+    const scheduleReasoning = () => {
+      if (rScheduled) return;
+      rScheduled = true;
+      setTimeout(renderReasoning, Math.max(0, 120 - (Date.now() - rLast)));
+    };
+
+    // Таймер «Думаю… N секунд» до первого токена — видно, что не зависли
+    let firstDelta = false;
+    let statusSet = false;
+    statusEl.textContent = "Подключаюсь…";
+    const t0 = Date.now();
+    const thinkTimer = setInterval(() => {
+      if (firstDelta || statusSet) return;
+      statusEl.textContent = "Думаю… " + Math.round((Date.now() - t0) / 1000) + " с";
+    }, 1000);
+
     let raw = "";
     let renderScheduled = false;
     let lastRender = 0;
@@ -267,9 +311,15 @@ const Chat = {
           let ev;
           try { ev = JSON.parse(line); } catch (e) { continue; }
           if (ev.type === "delta") {
+            firstDelta = true;
+            statusEl.textContent = "";
             raw += ev.text;
             scheduleRender();
+          } else if (ev.type === "reasoning") {
+            reasoningText += ev.text;
+            scheduleReasoning();
           } else if (ev.type === "status") {
+            statusSet = true;
             statusEl.textContent = ev.text;
           } else if (ev.type === "error") {
             errorText = ev.text;
@@ -291,6 +341,7 @@ const Chat = {
       await this.reload();
       throw e;
     } finally {
+      clearInterval(thinkTimer);
       this.setBusy(false);
       this.controller = null;
     }
@@ -304,7 +355,7 @@ const Chat = {
         await API.post("/api/memories", { text: f, source_dialog_id: this.currentId });
       } catch (e) { /* не критично */ }
     }
-    if (facts.length) toast("🧠 Запомнено фактов: " + facts.length);
+    if (facts.length) toast("Запомнено фактов: " + facts.length);
 
     // Цикл инструментов (максимум 3 раунда)
     let rounds = 0;
@@ -381,10 +432,10 @@ const Chat = {
     this.busy = b;
     const send = document.getElementById("btn-send");
     if (b) {
-      send.textContent = "■";
+      send.innerHTML = icon("stop", 18);
       send.title = "Остановить генерацию";
     } else {
-      send.textContent = "➤";
+      send.innerHTML = icon("arrow-up", 18);
       send.title = "Отправить";
     }
   },

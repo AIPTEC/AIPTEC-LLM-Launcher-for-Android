@@ -9,6 +9,7 @@ const App = {
   $(id) { return document.getElementById(id); },
 
   async init() {
+    fillIconSlots();
     this.bindEvents();
     Voice.init();
     let st;
@@ -103,9 +104,9 @@ const App = {
         '<div class="d-title">' + escapeHtml(title) + "</div>" +
         '<div class="d-preview">' + escapeHtml(preview) + "</div>" +
         '<div class="d-actions">' +
-        '<button data-act="rename" title="Переименовать">✏️</button>' +
-        '<button data-act="archive" title="В архив">📦</button>' +
-        '<button data-act="delete" title="Удалить">🗑️</button>' +
+        '<button data-act="rename" title="Переименовать">' + icon("pencil", 14) + "</button>" +
+        '<button data-act="archive" title="В архив">' + icon("archive", 14) + "</button>" +
+        '<button data-act="delete" title="Удалить">' + icon("trash", 14) + "</button>" +
         "</div>";
       item.addEventListener("click", (e) => {
         const btn = e.target.closest("button");
@@ -168,8 +169,8 @@ const App = {
         '<div class="d-preview">' + fmtDate(d.updated_at) + " · " +
         (d.msg_count || 0) + " сообщ.</div>" +
         '<div class="d-actions" style="display:flex">' +
-        '<button data-act="unarchive" title="Вернуть">↩️</button>' +
-        '<button data-act="delete" title="Удалить">🗑️</button>' +
+        '<button data-act="unarchive" title="Вернуть">' + icon("corner-up-left", 14) + "</button>" +
+        '<button data-act="delete" title="Удалить">' + icon("trash", 14) + "</button>" +
         "</div>";
       item.addEventListener("click", async (e) => {
         const btn = e.target.closest("button");
@@ -268,7 +269,7 @@ const App = {
     });
     this.$("btn-lock").addEventListener("click", () => Lock.show());
     this.$("btn-voice-call").addEventListener("click", () => {
-      toast("📞 Голосовой вызов появится в одной из следующих версий");
+      toast("Голосовой вызов появится в одной из следующих версий");
     });
 
     document.querySelectorAll(".btn-back").forEach((b) => {
@@ -416,7 +417,9 @@ const Memory = {
       item.appendChild(text);
 
       const toggle = document.createElement("button");
-      toggle.textContent = m.active ? "⏸ выкл" : "▶️ вкл";
+      toggle.innerHTML = m.active
+        ? icon("eye", 14) + " в промпте"
+        : icon("eye-off", 14) + " выключен";
       toggle.title = m.active ? "Отключить факт" : "Включить факт";
       toggle.addEventListener("click", async () => {
         await API.patch(`/api/memories/${m.id}`, { active: !m.active });
@@ -425,7 +428,8 @@ const Memory = {
       item.appendChild(toggle);
 
       const edit = document.createElement("button");
-      edit.textContent = "✏️";
+      edit.innerHTML = icon("pencil", 14);
+      edit.title = "Редактировать";
       edit.addEventListener("click", async () => {
         const t = await modalPrompt("Текст факта", m.text);
         if (t === null) return;
@@ -435,7 +439,8 @@ const Memory = {
       item.appendChild(edit);
 
       const del = document.createElement("button");
-      del.textContent = "🗑️";
+      del.innerHTML = icon("trash", 14);
+      del.title = "Удалить";
       del.addEventListener("click", async () => {
         const ok = await modalConfirm("Удалить факт?");
         if (!ok) return;
