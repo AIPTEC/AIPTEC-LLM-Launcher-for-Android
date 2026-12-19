@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мой LLM</title>
+<link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+
+<!-- ══════════ ЭКРАН БЛОКИРОВКИ ══════════ -->
+<div id="lock-screen" class="hidden">
+  <div class="lock-box">
+    <div class="lock-logo">🔒 Мой LLM</div>
+    <div id="lock-dots" class="lock-dots"></div>
+    <div id="lock-error" class="lock-error"></div>
+    <div class="keypad">
+      <button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button>
+      <button data-key="4">4</button><button data-key="5">5</button><button data-key="6">6</button>
+      <button data-key="7">7</button><button data-key="8">8</button><button data-key="9">9</button>
+      <button data-key="clear" class="key-fn">C</button>
+      <button data-key="0">0</button>
+      <button data-key="back" class="key-fn">⌫</button>
+    </div>
+  </div>
+</div>
+
+<!-- ══════════ ПРИЛОЖЕНИЕ ══════════ -->
+<div id="app" class="hidden">
+  <aside id="sidebar">
+    <div class="sidebar-header">
+      <span class="logo">💬 Мой LLM</span>
+      <button id="btn-new-chat" title="Новый диалог">＋</button>
+    </div>
+    <input id="dialog-search" type="search" placeholder="Поиск по диалогам…" autocomplete="off">
+    <nav id="dialog-list" aria-label="Список диалогов"></nav>
+    <div class="sidebar-footer">
+      <button data-view="settings" title="Настройки">⚙️ Настройки</button>
+      <button data-view="memory" title="Память">🧠 Память</button>
+      <button id="btn-voice-call" title="Голосовой вызов">📞 Вызов</button>
+      <button id="btn-lock" title="Заблокировать">🔒</button>
+    </div>
+  </aside>
+
+  <main id="main">
+    <!-- ── Чат ── -->
+    <section id="view-chat">
+      <header class="chat-header">
+        <button id="btn-sidebar" class="only-mobile">☰</button>
+        <h2 id="chat-title">Новый диалог</h2>
+        <span id="chat-model" class="chat-model"></span>
+        <div class="chat-actions">
+          <button id="btn-rename" title="Переименовать">✏️</button>
+          <button id="btn-archive" title="В архив / из архива">📦</button>
+          <button id="btn-delete" title="Удалить диалог">🗑️</button>
+        </div>
+      </header>
+      <div id="messages"></div>
+      <div id="composer">
+        <textarea id="input" rows="1"
+          placeholder="Напиши сообщение… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
+        <button id="btn-attach" title="Прикрепить изображение">📎</button>
+        <input id="attach-file" type="file" accept="image/*" class="hidden">
+        <button id="btn-mic" class="hidden" title="Голосовой ввод">🎙️</button>
+        <button id="btn-send" title="Отправить">➤</button>
+      </div>
+    </section>
+
+    <!-- ── Настройки ── -->
+    <section id="view-settings" class="hidden">
+      <header class="view-header">
+        <button class="btn-back">←</button>
+        <h2>Настройки</h2>
+      </header>
+      <div class="view-body">
+        <fieldset>
+          <legend>Тема оформления</legend>
+          <label><input type="radio" name="theme" value="system"> Системная</label>
+          <label><input type="radio" name="theme" value="dark"> Тёмная</label>
+          <label><input type="radio" name="theme" value="light"> Светлая</label>
+          <label><input type="radio" name="theme" value="gray"> Серая</label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Подключение к LLM (OpenAI-compatible)</legend>
+          <label>Endpoint (base URL, с /v1 на конце, если нужно)
+            <input id="set-base-url" type="text" placeholder="http://192.168.1.50:1234/v1">
+          </label>
+          <label>API-ключ (можно пустой)
+            <input id="set-api-key" type="password" placeholder="sk-…" autocomplete="off">
+          </label>
+          <label>Модель
+            <input id="set-model" type="text" placeholder="например: gpt-oss-20b / llama-3.1-8b">
+          </label>
+          <label>Максимальный контекст (токенов)
+            <input id="set-max-context" type="number" min="1024" step="1024">
+          </label>
+          <button id="btn-check-llm" class="btn-secondary">Проверить соединение</button>
+          <span id="llm-check-result" class="check-result"></span>
+        </fieldset>
+
+        <fieldset>
+          <legend>Профиль пользователя (для системы)</legend>
+          <label>Имя <input id="set-name" type="text"></label>
+          <label>Род занятий <input id="set-occupation" type="text"></label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Суммаризация длинных диалогов</legend>
+          <label>Порог (доля контекста, 0.1–0.9)
+            <input id="set-threshold" type="number" min="0.1" max="0.9" step="0.05">
+          </label>
+          <p class="hint">Когда длина диалога превысит порог, старая часть
+            автоматически сжимается в резюме. Это защищено от сбоев: если
+            приложение закрыться во время сжатия, суммаризация повторится.</p>
+        </fieldset>
+
+        <fieldset>
+          <legend>Инструменты</legend>
+          <p class="hint">Пустые endpoint'ы наследуют основной LLM. Кнопка
+            «Проверить» у каждого инструмента покажет доступность.</p>
+
+          <div class="tool-block">
+            <label class="tool-enabled">
+              <input id="set-igen-enabled" type="checkbox"> Генерация изображений
+            </label>
+            <label>Endpoint <input id="set-igen-base" type="text" placeholder="наследуется от LLM"></label>
+            <label>Ключ <input id="set-igen-key" type="password" autocomplete="off"></label>
+            <label>Модель <input id="set-igen-model" type="text"></label>
+          </div>
+
+          <div class="tool-block">
+            <label class="tool-enabled">
+              <input id="set-iedit-enabled" type="checkbox"> Редактирование изображений
+            </label>
+            <label>Endpoint <input id="set-iedit-base" type="text" placeholder="наследуется от LLM"></label>
+            <label>Ключ <input id="set-iedit-key" type="password" autocomplete="off"></label>
+            <label>Модель <input id="set-iedit-model" type="text"></label>
+          </div>
+
+          <div class="tool-block">
+            <label class="tool-enabled">
+              <input id="set-search-enabled" type="checkbox"> Web-search (поиск в интернете)
+            </label>
+            <label>Провайдер
+              <select id="set-search-provider">
+                <option value="ddg">DuckDuckGo (без ключа)</option>
+                <option value="searxng">SearXNG (свой сервер)</option>
+                <option value="brave">Brave API (нужен ключ)</option>
+              </select>
+            </label>
+            <label id="lbl-searxng" class="hidden">URL SearXNG
+              <input id="set-searxng-url" type="text" placeholder="http://localhost:8888">
+            </label>
+            <label id="lbl-brave" class="hidden">Brave key
+              <input id="set-brave-key" type="password" autocomplete="off">
+            </label>
+          </div>
+
+          <button id="btn-check-tools" class="btn-secondary">Проверить инструменты</button>
+          <div id="tools-check-result" class="check-result"></div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Озвучка ответов (TTS)</legend>
+          <label>Движок
+            <select id="set-tts-engine">
+              <option value="api">Через API (/audio/speech)</option>
+              <option value="local">Локальный (голоса системы)</option>
+            </select>
+          </label>
+          <label>Модель TTS <input id="set-tts-model" type="text" placeholder="tts-1"></label>
+          <label>Голос <input id="set-tts-voice" type="text" placeholder="alloy"></label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Безопасность (ПИН-код)</legend>
+          <p class="hint">ПИН от 3 до 8 цифр — защита интерфейса при открытии
+            приложения. Хранится в виде хеша.</p>
+          <div id="pin-current-block" class="hidden">
+            <label>Текущий ПИН <input id="set-pin-current" type="password"
+              inputmode="numeric" maxlength="8" autocomplete="off"></label>
+          </div>
+          <label>Новый ПИН <input id="set-pin-new" type="password"
+            inputmode="numeric" maxlength="8" autocomplete="off"></label>
+          <label>Повтори новый ПИН <input id="set-pin-confirm" type="password"
+            inputmode="numeric" maxlength="8" autocomplete="off"></label>
+          <div class="btn-row">
+            <button id="btn-pin-save" class="btn-secondary">Сохранить ПИН</button>
+            <button id="btn-pin-remove" class="btn-danger hidden">Удалить ПИН</button>
+          </div>
+        </fieldset>
+
+        <div class="btn-row sticky-save">
+          <button id="btn-save-settings" class="btn-primary">Сохранить настройки</button>
+          <span id="settings-saved" class="check-result"></span>
+        </div>
+      </div>
+    </section>
+
+    <!-- ── Память ── -->
+    <section id="view-memory" class="hidden">
+      <header class="view-header">
+        <button class="btn-back">←</button>
+        <h2>Память · факты о пользователе</h2>
+      </header>
+      <div class="view-body">
+        <p class="hint">Активные факты подмешиваются модели в системный промпт.
+          Модель может добавлять факты сама (теги &lt;memory&gt;) — они
+          появляются здесь.</p>
+        <form id="memory-add" class="memory-add">
+          <input id="memory-new-text" type="text" placeholder="Новый факт…" autocomplete="off">
+          <button type="submit" class="btn-secondary">Добавить</button>
+        </form>
+        <div id="memory-list"></div>
+      </div>
+    </section>
+
+    <!-- ── Архив ── -->
+    <section id="view-archive" class="hidden">
+      <header class="view-header">
+        <button class="btn-back">←</button>
+        <h2>Архив диалогов</h2>
+      </header>
+      <div class="view-body">
+        <div id="archive-list" class="dialog-list-big"></div>
+      </div>
+    </section>
+
+    <!-- ── Результаты поиска ── -->
+    <section id="view-search" class="hidden">
+      <header class="view-header">
+        <button class="btn-back">←</button>
+        <h2>Поиск</h2>
+      </header>
+      <div class="view-body">
+        <div id="search-results"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast" class="hidden"></div>
+
+<div id="modal" class="hidden">
+  <div class="modal-box">
+    <div id="modal-text"></div>
+    <input id="modal-input" type="text" class="hidden">
+    <div class="btn-row">
+      <button id="modal-cancel" class="btn-secondary">Отмена</button>
+      <button id="modal-ok" class="btn-primary">ОК</button>
+    </div>
+  </div>
+</div>
+
+<script src="/vendor/marked.min.js"></script>
+<script src="/vendor/dompurify.min.js"></script>
+<script src="/js/api.js"></script>
+<script src="/js/render.js"></script>
+<script src="/js/lock.js"></script>
+<script src="/js/chat.js"></script>
+<script src="/js/settings.js"></script>
+<script src="/js/voice.js"></script>
+<script src="/js/app.js"></script>
+</body>
+</html>

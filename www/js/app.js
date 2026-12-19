@@ -1,0 +1,494 @@
+/* Приложение: состояние, навигация, диалоги, поиск, архив, память */
+"use strict";
+
+const App = {
+  state: { has_pin: false, theme: "system", fts: true },
+  dialogs: [],
+  _searchTimer: null,
+
+  $(id) { return document.getElementById(id); },
+
+  async init() {
+    this.bindEvents();
+    Voice.init();
+    let st;
+    try {
+      st = await API.get("/api/state");
+    } catch (e) {
+      document.body.innerHTML =
+        '<p style="padding:30px;font-family:sans-serif">Сервер недоступен. ' +
+        "Запусти run_server.bat и обнови страницу.</p>";
+      return;
+    }
+    this.state = st;
+    this.applyTheme(st.theme);
+    this.$("btn-lock").classList.toggle("hidden", !st.has_pin);
+    if (st.has_pin) {
+      Lock.show();
+    } else {
+      await this.start();
+    }
+  },
+
+  onUnlock() {
+    // приложение уже запущено за экраном блокировки
+  },
+
+  async start() {
+    Lock.hide();
+    await Promise.all([this.loadDialogs(), Settings.load().catch(() => {})]);
+    this.showView("chat");
+    this.updateModelBadge();
+  },
+
+  /* ── Тема ── */
+
+  applyTheme(theme) {
+    const root = document.documentElement;
+    const set = (t) => { root.dataset.theme = t; };
+    if (theme === "system") {
+      const mql = window.matchMedia("(prefers-color-scheme: dark)");
+      set(mql.matches ? "dark" : "light");
+      mql.addEventListener("change", (e) => {
+        const cur = (this.state && this.state.theme) || "system";
+        if (cur === "system") set(e.matches ? "dark" : "light");
+      });
+    } else {
+      set(theme);
+    }
+  },
+
+  updateModelBadge() {
+    const el = this.$("chat-model");
+    const model = Settings.data && Settings.data.llm.model;
+    const base = Settings.data && Settings.data.llm.base_url;
+    el.textContent = model ? model : "LLM не настроен";
+    el.title = base || "";
+  },
+
+  /* ── Виды ── */
+
+  showView(name) {
+    ["chat", "settings", "memory", "archive", "search"].forEach((v) => {
+      this.$("view-" + v).classList.toggle("hidden", v !== name);
+    });
+    this.$("sidebar").classList.remove("open");
+    if (name === "settings") Settings.load().catch((e) => toast(e.message));
+    if (name === "memory") Memory.load();
+    if (name === "archive") this.loadArchive();
+    if (name === "chat" && Chat.currentId) Chat.reload();
+  },
+
+  /* ── Сайдбар: список диалогов ── */
+
+  async loadDialogs() {
+    try {
+      this.dialogs = await API.get("/api/dialogs");
+    } catch (e) {
+      return;
+    }
+    const list = this.$("dialog-list");
+    list.innerHTML = "";
+    if (!this.dialogs.length) {
+      list.innerHTML = '<div class="msg-status" style="padding:12px">Диалогов пока нет</div>';
+      return;
+    }
+    for (const d of this.dialogs) {
+      const item = document.createElement("div");
+      item.className = "dialog-item";
+      item.dataset.id = d.id;
+      const title = d.title || "Новый диалог";
+      const preview = (d.last_msg || "").replace(/[#>*`]/g, "").slice(0, 60);
+      item.innerHTML =
+        '<div class="d-title">' + escapeHtml(title) + "</div>" +
+        '<div class="d-preview">' + escapeHtml(preview) + "</div>" +
+        '<div class="d-actions">' +
+        '<button data-act="rename" title="Переименовать">✏️</button>' +
+        '<button data-act="archive" title="В архив">📦</button>' +
+        '<button data-act="delete" title="Удалить">🗑️</button>' +
+        "</div>";
+      item.addEventListener("click", (e) => {
+        const btn = e.target.closest("button");
+        if (btn) {
+          e.stopPropagation();
+          this.dialogAction(btn.dataset.act, d);
+          return;
+        }
+        Chat.open(d.id);
+      });
+      list.appendChild(item);
+    }
+    this.markActiveDialog(Chat.currentId);
+  },
+
+  markActiveDialog(id) {
+    document.querySelectorAll(".dialog-item").forEach((el) => {
+      el.classList.toggle("active", String(el.dataset.id) === String(id));
+    });
+  },
+
+  async dialogAction(act, d) {
+    if (act === "rename") {
+      const title = await modalPrompt("Новое название диалога", d.title);
+      if (title === null) return;
+      await API.patch(`/api/dialogs/${d.id}`, { title });
+      if (Chat.currentId === d.id)
+        this.$("chat-title").textContent = title || "Новый диалог";
+      this.loadDialogs();
+    } else if (act === "archive") {
+      await API.patch(`/api/dialogs/${d.id}`, { archived: true });
+      toast("Диалог убран в архив");
+      if (Chat.currentId === d.id) Chat.newChat();
+      this.loadDialogs();
+    } else if (act === "delete") {
+      const ok = await modalConfirm(
+        `Удалить диалог «${d.title || "Новый диалог"}» (${d.msg_count || 0} сообщ.)? ` +
+        "Это необратимо.");
+      if (!ok) return;
+      await API.del(`/api/dialogs/${d.id}`);
+      toast("Диалог удалён");
+      if (Chat.currentId === d.id) Chat.newChat();
+      this.loadDialogs();
+    }
+  },
+
+  async loadArchive() {
+    const list = await API.get("/api/dialogs?archived=1");
+    const box = this.$("archive-list");
+    box.innerHTML = "";
+    if (!list.length) {
+      box.innerHTML = '<div class="msg-status">Архив пуст</div>';
+      return;
+    }
+    for (const d of list) {
+      const item = document.createElement("div");
+      item.className = "dialog-item";
+      item.innerHTML =
+        '<div class="d-title">' + escapeHtml(d.title || "Новый диалог") + "</div>" +
+        '<div class="d-preview">' + fmtDate(d.updated_at) + " · " +
+        (d.msg_count || 0) + " сообщ.</div>" +
+        '<div class="d-actions" style="display:flex">' +
+        '<button data-act="unarchive" title="Вернуть">↩️</button>' +
+        '<button data-act="delete" title="Удалить">🗑️</button>' +
+        "</div>";
+      item.addEventListener("click", async (e) => {
+        const btn = e.target.closest("button");
+        if (btn) {
+          e.stopPropagation();
+          if (btn.dataset.act === "unarchive") {
+            await API.patch(`/api/dialogs/${d.id}`, { archived: false });
+            toast("Диалог возвращён");
+            this.loadArchive();
+            this.loadDialogs();
+          } else {
+            const ok = await modalConfirm("Удалить диалог безвозвратно?");
+            if (!ok) return;
+            await API.del(`/api/dialogs/${d.id}`);
+            this.loadArchive();
+            this.loadDialogs();
+          }
+          return;
+        }
+        Chat.open(d.id);
+      });
+      box.appendChild(item);
+    }
+  },
+
+  /* ── Поиск ── */
+
+  runSearch(q) {
+    clearTimeout(this._searchTimer);
+    if (!q || q.length < 2) {
+      if (this.$("view-search").classList.contains("hidden") === false)
+        this.showView("chat");
+      return;
+    }
+    this._searchTimer = setTimeout(async () => {
+      try {
+        const r = await API.get("/api/search?q=" + encodeURIComponent(q));
+        this.renderSearch(q, r);
+        this.showView("search");
+      } catch (e) {
+        toast("Поиск: " + e.message);
+      }
+    }, 350);
+  },
+
+  renderSearch(q, r) {
+    const box = this.$("search-results");
+    box.innerHTML = "";
+    const mark = (s) => escapeHtml(s)
+      .replace(/\[/g, "<b>").replace(/\]/g, "</b>");
+    if (!r.dialogs.length && !r.messages.length) {
+      box.innerHTML = '<div class="msg-status">Ничего не найдено</div>';
+      return;
+    }
+    if (r.dialogs.length) {
+      const h = document.createElement("div");
+      h.className = "msg-status";
+      h.textContent = "Диалоги";
+      box.appendChild(h);
+      for (const d of r.dialogs) {
+        const item = document.createElement("div");
+        item.className = "search-hit-item";
+        item.innerHTML = '<div class="s-title">' + escapeHtml(d.title || "Новый диалог") + "</div>";
+        item.addEventListener("click", () => Chat.open(d.id));
+        box.appendChild(item);
+      }
+    }
+    if (r.messages.length) {
+      const h = document.createElement("div");
+      h.className = "msg-status";
+      h.textContent = "Сообщения";
+      box.appendChild(h);
+      for (const m of r.messages) {
+        const item = document.createElement("div");
+        item.className = "search-hit-item";
+        item.innerHTML =
+          '<div class="s-title">' + escapeHtml(m.title || "") +
+          " · " + (m.role === "user" ? "ты" : "ассистент") +
+          " · " + fmtDate(m.created_at) + "</div>" +
+          '<div class="s-snip">' + mark(m.snip || "") + "</div>";
+        item.addEventListener("click", () => Chat.open(m.dialog_id));
+        box.appendChild(item);
+      }
+    }
+  },
+
+  /* ── События ── */
+
+  bindEvents() {
+    this.$("btn-new-chat").addEventListener("click", () => Chat.newChat());
+    this.$("dialog-search").addEventListener("input",
+      (e) => this.runSearch(e.target.value.trim()));
+
+    document.querySelectorAll(".sidebar-footer [data-view]").forEach((b) => {
+      b.addEventListener("click", () => this.showView(b.dataset.view));
+    });
+    this.$("btn-lock").addEventListener("click", () => Lock.show());
+    this.$("btn-voice-call").addEventListener("click", () => {
+      toast("📞 Голосовой вызов появится в одной из следующих версий");
+    });
+
+    document.querySelectorAll(".btn-back").forEach((b) => {
+      b.addEventListener("click", () => this.showView("chat"));
+    });
+
+    this.$("btn-sidebar").addEventListener("click", () => {
+      this.$("sidebar").classList.toggle("open");
+    });
+
+    // Чат: шапка
+    this.$("btn-rename").addEventListener("click", async () => {
+      if (!Chat.currentId) return;
+      const title = await modalPrompt("Новое название диалога",
+        this.$("chat-title").textContent);
+      if (title === null) return;
+      await API.patch(`/api/dialogs/${Chat.currentId}`, { title });
+      this.$("chat-title").textContent = title || "Новый диалог";
+      this.loadDialogs();
+    });
+    this.$("btn-archive").addEventListener("click", async () => {
+      if (!Chat.currentId) return;
+      const archived = Chat.dialog && Chat.dialog.archived;
+      await API.patch(`/api/dialogs/${Chat.currentId}`, { archived: !archived });
+      toast(archived ? "Диалог извлечён из архива" : "Диалог убран в архив");
+      Chat.newChat();
+      this.loadDialogs();
+    });
+    this.$("btn-delete").addEventListener("click", async () => {
+      if (!Chat.currentId) return;
+      const d = this.dialogs.find((x) => x.id === Chat.currentId) || {};
+      const ok = await modalConfirm(
+        `Удалить диалог «${this.$("chat-title").textContent}»? Это необратимо.`);
+      if (!ok) return;
+      await API.del(`/api/dialogs/${Chat.currentId}`);
+      toast("Диалог удалён");
+      Chat.newChat();
+      this.loadDialogs();
+    });
+
+    // Композер
+    const input = this.$("input");
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        if (Chat.busy) Chat.stop();
+        else Chat.send();
+      }
+    });
+    input.addEventListener("input", () => {
+      input.style.height = "auto";
+      input.style.height = Math.min(input.scrollHeight, 200) + "px";
+    });
+    this.$("btn-send").addEventListener("click", () => {
+      if (Chat.busy) Chat.stop();
+      else Chat.send();
+    });
+
+    // Прикрепление изображения (для image_edit)
+    const file = this.$("attach-file");
+    this.$("btn-attach").addEventListener("click", () => file.click());
+    file.addEventListener("change", async () => {
+      const f = file.files && file.files[0];
+      file.value = "";
+      if (!f) return;
+      if (f.size > 12 * 1024 * 1024) {
+        toast("Картинка больше 12 МБ");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          // Сжимаем на устройстве до отправки: меньше хранилище и задел
+          // под мультимодальные модели (большие картинки жрут токены).
+          const dataUrl = await compressImage(reader.result);
+          const r = await API.post("/api/upload", { data: dataUrl });
+          input.value += (input.value ? "\n" : "") +
+            "![изображение](" + r.image_url + ")\n";
+          toast("Изображение прикреплено — попроси модель его отредактировать");
+        } catch (e) {
+          toast("Не прикрепилось: " + e.message);
+        }
+      };
+      reader.readAsDataURL(f);
+    });
+
+    // Настройки
+    this.$("btn-save-settings").addEventListener("click", () => Settings.save());
+    this.$("btn-check-llm").addEventListener("click", () => Settings.checkLlm());
+    this.$("btn-check-tools").addEventListener("click", () => Settings.checkTools());
+    this.$("set-search-provider").addEventListener("change",
+      () => Settings.updateProviderFields());
+    this.$("btn-pin-save").addEventListener("click", () => Settings.savePin());
+    this.$("btn-pin-remove").addEventListener("click", () => Settings.removePin());
+    document.querySelectorAll('input[name="theme"]').forEach((r) => {
+      r.addEventListener("change", () => {
+        if (r.checked) {
+          App.state.theme = r.value;
+          App.applyTheme(r.value);
+        }
+      });
+    });
+
+    // Память: добавление
+    this.$("memory-add").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = this.$("memory-new-text");
+      const text = input.value.trim();
+      if (!text) return;
+      try {
+        await API.post("/api/memories", { text });
+        input.value = "";
+        Memory.load();
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+  },
+};
+
+/* ── Панель памяти ── */
+
+const Memory = {
+  async load() {
+    let items;
+    try {
+      items = await API.get("/api/memories");
+    } catch (e) {
+      toast(e.message);
+      return;
+    }
+    const box = document.getElementById("memory-list");
+    box.innerHTML = "";
+    if (!items.length) {
+      box.innerHTML = '<div class="msg-status">Фактов пока нет. Модель может ' +
+        "запоминать их сама — или добавь вручную.</div>";
+      return;
+    }
+    for (const m of items) {
+      const item = document.createElement("div");
+      item.className = "memory-item" + (m.active ? "" : " inactive");
+      const text = document.createElement("div");
+      text.className = "m-text";
+      text.textContent = m.text;
+      item.appendChild(text);
+
+      const toggle = document.createElement("button");
+      toggle.textContent = m.active ? "⏸ выкл" : "▶️ вкл";
+      toggle.title = m.active ? "Отключить факт" : "Включить факт";
+      toggle.addEventListener("click", async () => {
+        await API.patch(`/api/memories/${m.id}`, { active: !m.active });
+        this.load();
+      });
+      item.appendChild(toggle);
+
+      const edit = document.createElement("button");
+      edit.textContent = "✏️";
+      edit.addEventListener("click", async () => {
+        const t = await modalPrompt("Текст факта", m.text);
+        if (t === null) return;
+        await API.patch(`/api/memories/${m.id}`, { text: t });
+        this.load();
+      });
+      item.appendChild(edit);
+
+      const del = document.createElement("button");
+      del.textContent = "🗑️";
+      del.addEventListener("click", async () => {
+        const ok = await modalConfirm("Удалить факт?");
+        if (!ok) return;
+        await API.del(`/api/memories/${m.id}`);
+        this.load();
+      });
+      item.appendChild(del);
+
+      box.appendChild(item);
+    }
+  },
+};
+
+/* Сжатие картинки на устройстве: макс. сторона 1600px, JPEG.
+   При любой проблеме возвращаем исходник — загрузка не должна ломаться. */
+function compressImage(dataUrl, maxSide, quality) {
+  maxSide = maxSide || 1600;
+  quality = quality || 0.85;
+  return new Promise((resolve) => {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          let w = img.width, h = img.height;
+          if (!w || !h) return resolve(dataUrl);
+          const scale = Math.min(1, maxSide / Math.max(w, h));
+          w = Math.round(w * scale);
+          h = Math.round(h * scale);
+          const canvas = document.createElement("canvas");
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return resolve(dataUrl);
+          ctx.fillStyle = "#ffffff";
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL("image/jpeg", quality));
+        } catch (e) { resolve(dataUrl); }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    } catch (e) { resolve(dataUrl); }
+  });
+}
+
+/* Страховка: любые необработанные ошибки/промисы показываем тостом,
+   чтобы приложение не «умирало молча». */
+window.addEventListener("error", (e) => {
+  if (e && e.message) toast("Неожиданная ошибка: " + e.message);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  const m = e && e.reason && e.reason.message ? e.reason.message : e.reason;
+  if (m) toast("Ошибка: " + m);
+});
+
+document.addEventListener("DOMContentLoaded", () => App.init());
