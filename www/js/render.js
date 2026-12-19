@@ -48,22 +48,22 @@ const Render = {
     return DOMPurify.sanitize(html, { ADD_ATTR: ["target"] });
   },
 
-  /* Кнопки Copy на всех blocках кода */
+  /* Кнопки Copy на всех блоках кода */
   attachCopyButtons(container) {
     container.querySelectorAll("pre").forEach((pre) => {
       if (pre.querySelector(".code-copy")) return;
       const btn = document.createElement("button");
       btn.className = "code-copy";
-      btn.textContent = "Copy";
+      btn.textContent = t("code.copy");
       btn.addEventListener("click", async () => {
         const code = pre.querySelector("code");
         const text = code ? code.innerText : pre.innerText;
         try {
           await navigator.clipboard.writeText(text);
           btn.textContent = "✓";
-          setTimeout(() => { btn.textContent = "Copy"; }, 1200);
+          setTimeout(() => { btn.textContent = t("code.copy"); }, 1200);
         } catch (e) {
-          btn.textContent = "ошибка";
+          btn.textContent = t("code.fail");
         }
       });
       pre.style.position = "relative";

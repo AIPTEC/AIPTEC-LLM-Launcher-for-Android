@@ -482,3 +482,40 @@ fieldset label.tool-enabled {
 }
 .about-links a { color: var(--accent); text-decoration: none; }
 .about-links a:hover { text-decoration: underline; }
+
+/* ── AIPTEC LLM Launcher: двухстрочный логотип, иконки, экран подключения ── */
+.logo-name {
+  display: inline-flex; flex-direction: column; line-height: 1.14; text-align: left;
+}
+.logo-name b { font-size: 15px; letter-spacing: 2.5px; }
+.logo-name small {
+  font-size: 9px; letter-spacing: 1.8px; opacity: .72; font-weight: 500;
+}
+.logo-icon { width: 32px; height: 32px; border-radius: 8px; }
+
+.lock-icon { width: 44px; height: 44px; border-radius: 10px; }
+.lock-logo .logo-name b { font-size: 19px; color: var(--fg); }
+.lock-logo .logo-name small { font-size: 10px; }
+
+.setup-box {
+  display: flex; flex-direction: column; gap: 10px; align-items: center;
+}
+.setup-logo { width: 88px; height: 88px; border-radius: 20px; }
+.setup-brand {
+  display: flex; flex-direction: column; line-height: 1.15; margin-bottom: 6px;
+}
+.setup-brand b { font-size: 24px; letter-spacing: 3.5px; }
+.setup-brand span { font-size: 12px; letter-spacing: 2.2px; opacity: .75; }
+#setup-url { width: 100%; }
+.setup-tip { margin-top: 6px; text-align: center; }
+
+.about-logo img {
+  width: 88px; height: 88px; border-radius: 20px; display: block; margin: 0 auto;
+}
+.about-title {
+  display: flex; flex-direction: column; line-height: 1.18; align-items: center;
+}
+.about-title b { font-size: 24px; letter-spacing: 3.5px; }
+.about-title span {
+  font-size: 12px; letter-spacing: 2.2px; opacity: .75; font-weight: 500;
+}

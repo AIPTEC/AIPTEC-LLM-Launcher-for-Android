@@ -69,7 +69,7 @@ const Lock = {
       } else {
         this.pin = "";
         this.renderDots();
-        document.getElementById("lock-error").textContent = "Неверный ПИН-код";
+        document.getElementById("lock-error").textContent = t("lock.wrong");
       }
     } catch (e) {
       document.getElementById("lock-error").textContent = e.message;

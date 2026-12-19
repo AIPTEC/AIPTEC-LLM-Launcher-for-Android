@@ -3,17 +3,52 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Мой LLM</title>
+<title>AIPTEC LLM Launcher</title>
+<meta name="theme-color" content="#0A1630">
+<link rel="icon" href="/favicon.ico" sizes="48x48">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<script>
+/* APK-обёртка (Capacitor): приложение работает тонким клиентом к серверу
+   на компьютере. В браузере window.nativeBus нет — блок пропускается. */
+(function () {
+  var native = !!(window.nativeBus || window.capacitor);
+  if (!native) return;
+  var q = new URLSearchParams(location.search);
+  if (q.get("setup") === "1" || q.get("native") === "1") return;
+  var url = null;
+  try { url = localStorage.getItem("llm_server_url"); } catch (e) {}
+  if (!url) { window.__LLM_SETUP__ = true; return; }
+  location.replace(url + (url.indexOf("?") >= 0 ? "&" : "?") + "native=1");
+})();
+</script>
 <link rel="stylesheet" href="/css/styles.css">
 </head>
 <body>
 
+<!-- ══════════ ЭКРАН ПОДКЛЮЧЕНИЯ К СЕРВЕРУ (только APK) ══════════ -->
+<div id="setup-screen" class="hidden">
+  <div class="lock-box setup-box">
+    <img class="setup-logo" src="/img/icon-192.png" alt="">
+    <div class="setup-brand"><b>AIPTEC</b><span>LLM Launcher</span></div>
+    <div class="lock-hint" data-i18n="setup.hint">Подключение к серверу</div>
+    <input id="setup-url" type="text" inputmode="url" autocapitalize="off"
+      placeholder="http://192.168.1.50:8070" autocomplete="off">
+    <div id="setup-error" class="lock-error"></div>
+    <button id="setup-connect" class="btn-primary" data-i18n="setup.connect">Подключиться</button>
+    <p class="hint setup-tip" data-i18n="setup.tip">Сервер запускается на компьютере: run_server.bat. Адрес — IP компьютера в сети, например http://192.168.1.50:8070</p>
+  </div>
+</div>
+
 <!-- ══════════ ЭКРАН БЛОКИРОВКИ ══════════ -->
 <div id="lock-screen" class="hidden">
   <div class="lock-box">
-    <div class="lock-logo"><span data-icon="lock" data-icon-size="20"></span> Мой LLM</div>
+    <div class="lock-logo">
+      <img class="lock-icon" src="/img/icon-192.png" alt="">
+      <span class="logo-name"><b>AIPTEC</b><small>LLM Launcher</small></span>
+    </div>
     <div id="lock-dots" class="lock-dots"></div>
-    <div class="lock-hint">Введите ПИН-код</div>
+    <div class="lock-hint" data-i18n="lock.hint">Введите ПИН-код</div>
     <div id="lock-error" class="lock-error"></div>
     <div class="keypad">
       <button data-key="1">1</button><button data-key="2">2</button><button data-key="3">3</button>
@@ -21,7 +56,7 @@
       <button data-key="7">7</button><button data-key="8">8</button><button data-key="9">9</button>
       <span class="key-empty" aria-hidden="true"></span>
       <button data-key="0">0</button>
-      <button data-key="back" class="key-fn" title="Удалить"><span data-icon="backspace" data-icon-size="24"></span></button>
+      <button data-key="back" class="key-fn" data-i18n-title="key.backspace" title="Удалить"><span data-icon="backspace" data-icon-size="24"></span></button>
     </div>
   </div>
 </div>
@@ -30,18 +65,18 @@
 <div id="app" class="hidden">
   <aside id="sidebar">
     <div class="sidebar-header">
-      <span class="logo"><span data-icon="chat"></span> Мой LLM</span>
-      <button id="btn-new-chat" title="Новый диалог"><span data-icon="plus"></span></button>
+      <span class="logo"><img class="logo-icon" src="/img/icon-192.png" alt=""><span class="logo-name"><b>AIPTEC</b><small>LLM Launcher</small></span></span>
+      <button id="btn-new-chat" data-i18n-title="new_chat" title="Новый диалог"><span data-icon="plus"></span></button>
     </div>
-    <input id="dialog-search" type="search" placeholder="Поиск по диалогам…" autocomplete="off">
-    <nav id="dialog-list" aria-label="Список диалогов"></nav>
+    <input id="dialog-search" type="search" data-i18n-ph="search.placeholder" placeholder="Поиск по диалогам…" autocomplete="off">
+    <nav id="dialog-list" data-i18n-aria="dialogs.aria" aria-label="Список диалогов"></nav>
     <div class="sidebar-footer">
-      <button data-view="settings" title="Настройки"><span data-icon="sliders"></span> Настройки</button>
-      <button data-view="memory" title="Память"><span data-icon="database"></span> Память</button>
-      <button id="btn-voice-call" title="Голосовой вызов"><span data-icon="phone"></span> Вызов</button>
-      <button id="btn-lock" title="Заблокировать"><span data-icon="lock"></span></button>
+      <button data-view="settings" data-i18n-title="nav.settings" title="Настройки"><span data-icon="sliders"></span> <span data-i18n="nav.settings">Настройки</span></button>
+      <button data-view="memory" data-i18n-title="nav.memory" title="Память"><span data-icon="database"></span> <span data-i18n="nav.memory">Память</span></button>
+      <button id="btn-voice-call" data-i18n-title="nav.call_title" title="Голосовой вызов"><span data-icon="phone"></span> <span data-i18n="nav.call">Вызов</span></button>
+      <button id="btn-lock" data-i18n-title="nav.lock_title" title="Заблокировать"><span data-icon="lock"></span></button>
       <div class="sidebar-sep"></div>
-      <button data-view="about" title="О приложении"><span data-icon="info"></span> О приложении</button>
+      <button data-view="about" data-i18n-title="nav.about" title="О приложении"><span data-icon="info"></span> <span data-i18n="nav.about">О приложении</span></button>
       <span class="app-version">1.0.0</span>
     </div>
   </aside>
@@ -50,157 +85,167 @@
     <!-- ── Чат ── -->
     <section id="view-chat">
       <header class="chat-header">
-        <button id="btn-sidebar" class="only-mobile" title="Меню"><span data-icon="menu"></span></button>
-        <h2 id="chat-title">Новый диалог</h2>
+        <button id="btn-sidebar" class="only-mobile" data-i18n-title="menu" title="Меню"><span data-icon="menu"></span></button>
+        <h2 id="chat-title" data-i18n="new_chat">Новый диалог</h2>
         <span id="chat-model" class="chat-model"></span>
         <div class="chat-actions">
-          <button id="btn-rename" title="Переименовать"><span data-icon="pencil"></span></button>
-          <button id="btn-archive" title="В архив / из архива"><span data-icon="archive"></span></button>
-          <button id="btn-delete" title="Удалить диалог"><span data-icon="trash"></span></button>
+          <button id="btn-rename" data-i18n-title="rename" title="Переименовать"><span data-icon="pencil"></span></button>
+          <button id="btn-archive" data-i18n-title="archive_toggle" title="В архив / из архива"><span data-icon="archive"></span></button>
+          <button id="btn-delete" data-i18n-title="delete_dialog" title="Удалить диалог"><span data-icon="trash"></span></button>
         </div>
       </header>
       <div id="messages"></div>
       <div id="composer">
         <textarea id="input" rows="1"
+          data-i18n-ph="composer.placeholder"
           placeholder="Напиши сообщение… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
-        <button id="btn-attach" title="Прикрепить изображение"><span data-icon="paperclip"></span></button>
+        <button id="btn-attach" data-i18n-title="attach" title="Прикрепить изображение"><span data-icon="paperclip"></span></button>
         <input id="attach-file" type="file" accept="image/*" class="hidden">
-        <button id="btn-mic" class="hidden" title="Голосовой ввод"><span data-icon="mic"></span></button>
-        <button id="btn-send" title="Отправить"><span data-icon="arrow-up"></span></button>
+        <button id="btn-mic" class="hidden" data-i18n-title="mic" title="Голосовой ввод"><span data-icon="mic"></span></button>
+        <button id="btn-send" data-i18n-title="send" title="Отправить"><span data-icon="arrow-up"></span></button>
       </div>
     </section>
 
     <!-- ── Настройки ── -->
     <section id="view-settings" class="hidden">
       <header class="view-header">
-        <button class="btn-back" title="Назад"><span data-icon="chevron-left"></span></button>
-        <h2>Настройки</h2>
+        <button class="btn-back" data-i18n-title="back" title="Назад"><span data-icon="chevron-left"></span></button>
+        <h2 data-i18n="nav.settings">Настройки</h2>
       </header>
       <div class="view-body">
         <fieldset>
-          <legend>Тема оформления</legend>
-          <label class="theme-opt"><input type="radio" name="theme" value="system"> Системная</label>
-          <label class="theme-opt"><input type="radio" name="theme" value="dark"> Тёмная</label>
-          <label class="theme-opt"><input type="radio" name="theme" value="light"> Светлая</label>
-          <label class="theme-opt"><input type="radio" name="theme" value="gray"> Серая</label>
+          <legend data-i18n="settings.lang_legend">Язык интерфейса</legend>
+          <select id="set-lang">
+            <option value="auto" data-i18n="lang.auto">Как в системе</option>
+            <option value="en">English</option>
+            <option value="ru">Русский</option>
+          </select>
+          <p class="hint" data-i18n="settings.lang_hint">Язык берётся из настроек системы. Можно выбрать вручную — применится сразу.</p>
         </fieldset>
 
         <fieldset>
-          <legend>Подключение к LLM (OpenAI-compatible)</legend>
-          <label>Endpoint (base URL, с /v1 на конце, если нужно)
+          <legend data-i18n="settings.theme">Тема оформления</legend>
+          <label class="theme-opt"><input type="radio" name="theme" value="system"> <span data-i18n="theme.system">Системная</span></label>
+          <label class="theme-opt"><input type="radio" name="theme" value="dark"> <span data-i18n="theme.dark">Тёмная</span></label>
+          <label class="theme-opt"><input type="radio" name="theme" value="light"> <span data-i18n="theme.light">Светлая</span></label>
+          <label class="theme-opt"><input type="radio" name="theme" value="gray"> <span data-i18n="theme.gray">Серая</span></label>
+        </fieldset>
+
+        <fieldset id="native-server-block" class="hidden">
+          <legend data-i18n="setup.legend">Сервер приложения</legend>
+          <p class="hint" data-i18n="setup.server_hint">Приложение работает через сервер на компьютере. Можно сменить адрес, если сервер переехал.</p>
+          <button id="btn-change-server" class="btn-secondary" data-i18n="setup.change">Сменить адрес сервера</button>
+        </fieldset>
+
+        <fieldset>
+          <legend data-i18n="settings.llm_legend">Подключение к LLM (OpenAI-compatible)</legend>
+          <label><span data-i18n="settings.endpoint">Endpoint (base URL, с /v1 на конце, если нужно)</span>
             <input id="set-base-url" type="text" placeholder="http://192.168.1.50:1234/v1">
           </label>
-          <label>API-ключ (можно пустой)
+          <label><span data-i18n="settings.apikey">API-ключ (можно пустой)</span>
             <input id="set-api-key" type="password" placeholder="sk-…" autocomplete="off">
           </label>
-          <label>Модель
-            <input id="set-model" type="text" placeholder="например: gpt-oss-20b / llama-3.1-8b">
+          <label><span data-i18n="settings.model">Модель</span>
+            <input id="set-model" type="text" data-i18n-ph="settings.model_ph" placeholder="например: gpt-oss-20b / llama-3.1-8b">
           </label>
-          <label>Максимальный контекст (токенов)
+          <label><span data-i18n="settings.maxctx">Максимальный контекст (токенов)</span>
             <input id="set-max-context" type="number" min="1024" max="32768" step="1024">
           </label>
-          <p class="hint">Для обычных диалогов рекомендуется 8192 — быстро и
-            хватает с запасом. Максимум 32768: слишком большой контекст
-            заметно замедляет ответы.</p>
-          <button id="btn-check-llm" class="btn-secondary">Проверить соединение</button>
+          <p class="hint" data-i18n="settings.maxctx_hint">Для обычных диалогов рекомендуется 8192 — быстро и хватает с запасом. Максимум 32768: слишком большой контекст заметно замедляет ответы.</p>
+          <button id="btn-check-llm" class="btn-secondary" data-i18n="settings.check_llm">Проверить соединение</button>
           <span id="llm-check-result" class="check-result"></span>
         </fieldset>
 
         <fieldset>
-          <legend>Профиль пользователя (для системы)</legend>
-          <label>Имя <input id="set-name" type="text"></label>
-          <label>Род занятий <input id="set-occupation" type="text"></label>
+          <legend data-i18n="settings.profile_legend">Профиль пользователя (для системы)</legend>
+          <label><span data-i18n="settings.name">Имя</span> <input id="set-name" type="text"></label>
+          <label><span data-i18n="settings.occupation">Род занятий</span> <input id="set-occupation" type="text"></label>
         </fieldset>
 
         <fieldset>
-          <legend>Суммаризация длинных диалогов</legend>
-          <label>Порог (доля контекста, 0.1–0.9)
+          <legend data-i18n="settings.summ_legend">Суммаризация длинных диалогов</legend>
+          <label><span data-i18n="settings.threshold">Порог (доля контекста, 0.1–0.9)</span>
             <input id="set-threshold" type="number" min="0.1" max="0.9" step="0.05">
           </label>
-          <p class="hint">Когда длина диалога превысит порог, старая часть
-            автоматически сжимается в резюме. Это защищено от сбоев: если
-            приложение закрыться во время сжатия, суммаризация повторится.</p>
+          <p class="hint" data-i18n="settings.summ_hint">Когда длина диалога превысит порог, старая часть автоматически сжимается в резюме. Это защищено от сбоев: если приложение закрыться во время сжатия, суммаризация повторится.</p>
         </fieldset>
 
         <fieldset>
-          <legend>Инструменты</legend>
-          <p class="hint">Пустые endpoint'ы наследуют основной LLM. Кнопка
-            «Проверить» у каждого инструмента покажет доступность.</p>
+          <legend data-i18n="settings.tools_legend">Инструменты</legend>
+          <p class="hint" data-i18n="settings.tools_hint">Пустые endpoint'ы наследуют основной LLM. Кнопка «Проверить» у каждого инструмента покажет доступность.</p>
 
           <div class="tool-block">
             <label class="tool-enabled">
-              <input id="set-igen-enabled" type="checkbox" checked> Генерация изображений
+              <input id="set-igen-enabled" type="checkbox" checked> <span data-i18n="tool.igen">Генерация изображений</span>
             </label>
-            <label>Endpoint <input id="set-igen-base" type="text" placeholder="наследуется от LLM"></label>
-            <label>Ключ <input id="set-igen-key" type="password" autocomplete="off"></label>
-            <label>Модель <input id="set-igen-model" type="text"></label>
+            <label><span data-i18n="settings.endpoint_short">Endpoint</span> <input id="set-igen-base" type="text" data-i18n-ph="settings.inherit" placeholder="наследуется от LLM"></label>
+            <label><span data-i18n="settings.key_short">Ключ</span> <input id="set-igen-key" type="password" autocomplete="off"></label>
+            <label><span data-i18n="settings.model">Модель</span> <input id="set-igen-model" type="text"></label>
           </div>
 
           <div class="tool-block">
             <label class="tool-enabled">
-              <input id="set-iedit-enabled" type="checkbox" checked> Редактирование изображений
+              <input id="set-iedit-enabled" type="checkbox" checked> <span data-i18n="tool.iedit">Редактирование изображений</span>
             </label>
-            <label>Endpoint <input id="set-iedit-base" type="text" placeholder="наследуется от LLM"></label>
-            <label>Ключ <input id="set-iedit-key" type="password" autocomplete="off"></label>
-            <label>Модель <input id="set-iedit-model" type="text"></label>
+            <label><span data-i18n="settings.endpoint_short">Endpoint</span> <input id="set-iedit-base" type="text" data-i18n-ph="settings.inherit" placeholder="наследуется от LLM"></label>
+            <label><span data-i18n="settings.key_short">Ключ</span> <input id="set-iedit-key" type="password" autocomplete="off"></label>
+            <label><span data-i18n="settings.model">Модель</span> <input id="set-iedit-model" type="text"></label>
           </div>
 
           <div class="tool-block">
             <label class="tool-enabled">
-              <input id="set-search-enabled" type="checkbox" checked> Web-search (поиск в интернете)
+              <input id="set-search-enabled" type="checkbox" checked> <span data-i18n="tool.websearch">Web-search (поиск в интернете)</span>
             </label>
-            <label>Провайдер
+            <label><span data-i18n="settings.provider">Провайдер</span>
               <select id="set-search-provider">
-                <option value="ddg">DuckDuckGo (без ключа)</option>
-                <option value="searxng">SearXNG (свой сервер)</option>
-                <option value="brave">Brave API (нужен ключ)</option>
+                <option value="ddg" data-i18n="tool.ddg">DuckDuckGo (без ключа)</option>
+                <option value="searxng" data-i18n="tool.searxng">SearXNG (свой сервер)</option>
+                <option value="brave" data-i18n="tool.brave">Brave API (нужен ключ)</option>
               </select>
             </label>
-            <label id="lbl-searxng" class="hidden">URL SearXNG
+            <label id="lbl-searxng" class="hidden"><span data-i18n="tool.searxng_url">URL SearXNG</span>
               <input id="set-searxng-url" type="text" placeholder="http://localhost:8888">
             </label>
-            <label id="lbl-brave" class="hidden">Brave key
+            <label id="lbl-brave" class="hidden"><span data-i18n="tool.brave_key">Brave key</span>
               <input id="set-brave-key" type="password" autocomplete="off">
             </label>
           </div>
 
-          <button id="btn-check-tools" class="btn-secondary">Проверить инструменты</button>
+          <button id="btn-check-tools" class="btn-secondary" data-i18n="settings.check_tools">Проверить инструменты</button>
           <div id="tools-check-result" class="check-result"></div>
         </fieldset>
 
         <fieldset>
-          <legend>Озвучка ответов (TTS)</legend>
-          <label>Движок
+          <legend data-i18n="settings.tts_legend">Озвучка ответов (TTS)</legend>
+          <label><span data-i18n="settings.tts_engine">Движок</span>
             <select id="set-tts-engine">
-              <option value="api">Через API (/audio/speech)</option>
-              <option value="local">Локальный (голоса системы)</option>
+              <option value="api" data-i18n="tts.api">Через API (/audio/speech)</option>
+              <option value="local" data-i18n="tts.local">Локальный (голоса системы)</option>
             </select>
           </label>
-          <label>Модель TTS <input id="set-tts-model" type="text" placeholder="tts-1"></label>
-          <label>Голос <input id="set-tts-voice" type="text" placeholder="alloy"></label>
+          <label><span data-i18n="settings.tts_model">Модель TTS</span> <input id="set-tts-model" type="text" placeholder="tts-1"></label>
+          <label><span data-i18n="settings.tts_voice">Голос</span> <input id="set-tts-voice" type="text" placeholder="alloy"></label>
         </fieldset>
 
         <fieldset>
-          <legend>Безопасность (ПИН-код)</legend>
-          <p class="hint">ПИН от 3 до 8 цифр — защита интерфейса при открытии
-            приложения. Хранится в виде хеша. Запомни длину: на экране входа
-            будет ровно столько кружков.</p>
+          <legend data-i18n="settings.pin_legend">Безопасность (ПИН-код)</legend>
+          <p class="hint" data-i18n="settings.pin_hint">ПИН от 3 до 8 цифр — защита интерфейса при открытии приложения. Хранится в виде хеша. Запомни длину: на экране входа будет ровно столько кружков.</p>
           <div id="pin-current-block" class="hidden">
-            <label>Текущий ПИН <input id="set-pin-current" type="password"
+            <label><span data-i18n="pin.current">Текущий ПИН</span> <input id="set-pin-current" type="password"
               inputmode="numeric" maxlength="8" autocomplete="off"></label>
           </div>
-          <label>Новый ПИН <input id="set-pin-new" type="password"
+          <label><span data-i18n="pin.new">Новый ПИН</span> <input id="set-pin-new" type="password"
             inputmode="numeric" maxlength="8" autocomplete="off"></label>
-          <label>Повтори новый ПИН <input id="set-pin-confirm" type="password"
+          <label><span data-i18n="pin.confirm">Повтори новый ПИН</span> <input id="set-pin-confirm" type="password"
             inputmode="numeric" maxlength="8" autocomplete="off"></label>
           <div class="btn-row">
-            <button id="btn-pin-save" class="btn-secondary">Сохранить ПИН</button>
-            <button id="btn-pin-remove" class="btn-danger hidden">Удалить ПИН</button>
+            <button id="btn-pin-save" class="btn-secondary" data-i18n="pin.save">Сохранить ПИН</button>
+            <button id="btn-pin-remove" class="btn-danger hidden" data-i18n="pin.remove">Удалить ПИН</button>
           </div>
         </fieldset>
 
         <div class="btn-row sticky-save">
-          <button id="btn-save-settings" class="btn-primary">Сохранить настройки</button>
+          <button id="btn-save-settings" class="btn-primary" data-i18n="settings.save">Сохранить настройки</button>
           <span id="settings-saved" class="check-result"></span>
         </div>
       </div>
@@ -209,16 +254,14 @@
     <!-- ── Память ── -->
     <section id="view-memory" class="hidden">
       <header class="view-header">
-        <button class="btn-back" title="Назад"><span data-icon="chevron-left"></span></button>
-        <h2>Память · факты о пользователе</h2>
+        <button class="btn-back" data-i18n-title="back" title="Назад"><span data-icon="chevron-left"></span></button>
+        <h2 data-i18n="memory.title">Память · факты о пользователе</h2>
       </header>
       <div class="view-body">
-        <p class="hint">Активные факты подмешиваются модели в системный промпт.
-          Модель может добавлять факты сама (теги &lt;memory&gt;) — они
-          появляются здесь.</p>
+        <p class="hint" data-i18n="memory.hint">Активные факты подмешиваются модели в системный промпт. Модель может добавлять факты сама (теги &lt;memory&gt;) — они появляются здесь.</p>
         <form id="memory-add" class="memory-add">
-          <input id="memory-new-text" type="text" placeholder="Новый факт…" autocomplete="off">
-          <button type="submit" class="btn-secondary">Добавить</button>
+          <input id="memory-new-text" type="text" data-i18n-ph="memory.placeholder" placeholder="Новый факт…" autocomplete="off">
+          <button type="submit" class="btn-secondary" data-i18n="memory.add">Добавить</button>
         </form>
         <div id="memory-list"></div>
       </div>
@@ -227,8 +270,8 @@
     <!-- ── Архив ── -->
     <section id="view-archive" class="hidden">
       <header class="view-header">
-        <button class="btn-back" title="Назад"><span data-icon="chevron-left"></span></button>
-        <h2>Архив диалогов</h2>
+        <button class="btn-back" data-i18n-title="back" title="Назад"><span data-icon="chevron-left"></span></button>
+        <h2 data-i18n="archive.title">Архив диалогов</h2>
       </header>
       <div class="view-body">
         <div id="archive-list" class="dialog-list-big"></div>
@@ -238,21 +281,18 @@
     <!-- ── О приложении ── -->
     <section id="view-about" class="hidden">
       <header class="view-header">
-        <button class="btn-back" title="Назад"><span data-icon="chevron-left"></span></button>
-        <h2>О приложении</h2>
+        <button class="btn-back" data-i18n-title="back" title="Назад"><span data-icon="chevron-left"></span></button>
+        <h2 data-i18n="nav.about">О приложении</h2>
       </header>
       <div class="view-body about-body">
-        <div class="about-logo"><span data-icon="chat" data-icon-size="40"></span></div>
-        <h3 class="about-title">Мой LLM</h3>
-        <p class="about-version-inline">версия 1.0.0</p>
-        <p class="about-text">Локальный лаунчер ИИ моделей через API прямо с
-          мобильного устройства. Приложение полностью создал Qwen 4 35B A3B,
-          живущий у автора на его компьютере.</p>
-        <p class="about-text">Все данные — диалоги, настройки и ключи — хранятся
-          только на устройстве, в локальной базе. Без аккаунтов и облаков.</p>
+        <div class="about-logo"><img src="/img/icon-192.png" alt="AIPTEC LLM Launcher"></div>
+        <h3 class="about-title"><b>AIPTEC</b><span>LLM Launcher</span></h3>
+        <p class="about-version-inline" data-i18n="about.version">версия 1.0.0</p>
+        <p class="about-text" data-i18n="about.text1">Локальный лаунчер ИИ моделей через API прямо с мобильного устройства. Приложение полностью создал Qwen 4 35B A3B, живущий у автора на его компьютере.</p>
+        <p class="about-text" data-i18n="about.text2">Все данные — диалоги, настройки и ключи — хранятся только на устройстве, в локальной базе. Без аккаунтов и облаков.</p>
         <div class="about-links">
-          <a href="https://aiptec.pro" target="_blank" rel="noopener noreferrer">Сайт автора — aiptec.pro</a>
-          <a href="https://t.me/freshoflash" target="_blank" rel="noopener noreferrer">Телеграм-канал автора — @freshoflash</a>
+          <a href="https://aiptec.pro" target="_blank" rel="noopener noreferrer" data-i18n="about.site">Сайт автора — aiptec.pro</a>
+          <a href="https://t.me/freshoflash" target="_blank" rel="noopener noreferrer" data-i18n="about.channel">Телеграм-канал автора — @freshoflash</a>
         </div>
       </div>
     </section>
@@ -260,8 +300,8 @@
     <!-- ── Результаты поиска ── -->
     <section id="view-search" class="hidden">
       <header class="view-header">
-        <button class="btn-back" title="Назад"><span data-icon="chevron-left"></span></button>
-        <h2>Поиск</h2>
+        <button class="btn-back" data-i18n-title="back" title="Назад"><span data-icon="chevron-left"></span></button>
+        <h2 data-i18n="search.title">Поиск</h2>
       </header>
       <div class="view-body">
         <div id="search-results"></div>
@@ -277,8 +317,8 @@
     <div id="modal-text"></div>
     <input id="modal-input" type="text" class="hidden">
     <div class="btn-row">
-      <button id="modal-cancel" class="btn-secondary">Отмена</button>
-      <button id="modal-ok" class="btn-primary">ОК</button>
+      <button id="modal-cancel" class="btn-secondary" data-i18n="cancel">Отмена</button>
+      <button id="modal-ok" class="btn-primary" data-i18n="ok">ОК</button>
     </div>
   </div>
 </div>
@@ -286,6 +326,7 @@
 <script src="/vendor/marked.min.js"></script>
 <script src="/vendor/dompurify.min.js"></script>
 <script src="/js/icons.js"></script>
+<script src="/js/i18n.js"></script>
 <script src="/js/api.js"></script>
 <script src="/js/render.js"></script>
 <script src="/js/lock.js"></script>

@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
 """
-Мой LLM — локальный сервер.
+AIPTEC LLM Launcher — локальный сервер.
 Только stdlib: http.server + sqlite3 + urllib.
-Запуск: python server/app.py [--port 8070] [--host 127.0.0.1]
+Запуск: python server/app.py [--port 8070] [--host 0.0.0.0]
 """
 import argparse
 import hashlib
 import json
 import os
 import re
+import socket
 import sqlite3
 import struct
 import threading
@@ -216,13 +217,13 @@ def pin_state():
     return bool(s.get("pin_hash"))
 
 
-def set_pin(pin, current=None):
+def set_pin(pin, current=None, lang="ru"):
     if not re.fullmatch(r"\d{3,8}", pin):
-        return False, "ПИН-код: от 3 до 8 цифр"
+        return False, ST(lang, "pin_range")
     s = get_settings()
     if s.get("pin_hash"):
         if not current or not verify_pin(current):
-            return False, "Неверный текущий ПИН-код"
+            return False, ST(lang, "pin_wrong_current")
     salt = uuid.uuid4().hex
     h = hashlib.sha256((salt + pin).encode()).hexdigest()
     conn = db()
@@ -249,9 +250,9 @@ def verify_pin(pin):
     return hashlib.sha256((salt + str(pin)).encode()).hexdigest() == h
 
 
-def remove_pin(current):
+def remove_pin(current, lang="ru"):
     if not verify_pin(current or ""):
-        return False, "Неверный ПИН-код"
+        return False, ST(lang, "pin_wrong")
     conn = db()
     conn.execute(
         "DELETE FROM settings WHERE key IN ('pin_hash', 'pin_salt', 'pin_len')")
@@ -272,14 +273,15 @@ def touch_dialog(conn, dialog_id):
     conn.execute("UPDATE dialogs SET updated_at=? WHERE id=?", (now(), dialog_id))
 
 
-def ensure_title(conn, dialog):
+def ensure_title(conn, dialog, lang="ru"):
     if dialog["title"]:
         return
     row = conn.execute(
         "SELECT content FROM messages WHERE dialog_id=? AND role='user' "
         "ORDER BY id LIMIT 1", (dialog["id"],)).fetchone()
     if row:
-        title = row["content"].strip().replace("\n", " ")[:60] or "Без названия"
+        title = (row["content"].strip().replace("\n", " ")[:60]
+                 or ST(lang, "untitled"))
         conn.execute("UPDATE dialogs SET title=? WHERE id=?", (title, dialog["id"]))
 
 
@@ -311,64 +313,278 @@ def tool_available(s, name):
     return False
 
 
-def build_system_prompt(conn, s):
-    parts = [
-        "Ты — полезный ассистент в локальном чат-приложении пользователя. "
-        "Отвечай на языке пользователя (по умолчанию — по-русски). "
-        "Оформляй ответы в Markdown: код — в блоках кода с указанием языка "
-        "(```...), списки, цитаты (>), таблицы — где уместно."
-    ]
+# ---------------------------------------------------------------------------
+# Язык серверных строк. Клиент присылает язык заголовком X-Lang с каждым
+# запросом. Новый язык = новый словарь + ветка в lang_of().
+# ---------------------------------------------------------------------------
+
+SERVER_TXT = {
+    "ru": {
+        "pin_range": "ПИН-код: от 3 до 8 цифр",
+        "pin_wrong_current": "Неверный текущий ПИН-код",
+        "pin_wrong": "Неверный ПИН-код",
+        "untitled": "Без названия",
+        "dialog_not_found": "Диалог не найден",
+        "no_file": "нет файла",
+        "bad_role": "плохая роль",
+        "empty_fact": "пустой факт",
+        "bad_data_url": "ожидался data:image/...base64",
+        "bad_base64": "битый base64",
+        "too_big_image": "картинка больше 12 МБ",
+        "not_configured": "LLM не настроен. Открой «Настройки» и укажи endpoint, "
+                          "модель и (если нужен) ключ.",
+        "continue_instr": "[Система] Твой предыдущий ответ мог оборваться. "
+                          "Продолжи ровно с места обрыва, не повторяя уже "
+                          "написанное. Начинай сразу с продолжения.",
+        "context_compressed": "Контекст сжат — резюме обновлено.",
+        "llm_request_error": "Ошибка запроса к LLM",
+        "provider_down": " — провайдер модели временно недоступен; "
+                         "попробуй другую модель в настройках.",
+        "empty_response": "Модель вернула пустой ответ.",
+        "summary_start": "Диалог длинный — сжимаю старую часть в резюме…",
+        "summary_done": "Резюме готово (сжато {n} сообщений, ~{t} токенов).",
+        "existing_summary": "Уже имеющееся резюме:",
+        "fragment": "Фрагмент диалога:",
+        "role_user": "Пользователь",
+        "role_assistant": "Ассистент",
+        "summ_prompt": "Ты суммаризируй куски диалога. Сожми в краткое связное "
+                       "резюме (5–10 предложений), сохранив факты, решения, имена, "
+                       "числа и договорённости. Только резюме, без вступлений.",
+        "summ_failed": "Суммаризация не удалась: ",
+        "summ_empty": "Суммаризация вернула пустой ответ",
+        "summary_block": "Краткое содержание более ранней части диалога:\n",
+        "tool_result": "Результат инструмента «{name}»: ",
+        "tool_error": "Инструмент «{name}» вернул ошибку: {err}. "
+                      "Честно сообщи пользователю, что инструмент не сработал, "
+                      "и не выдумывай результат.",
+        "tool_result_plain": "Результат инструмента: ",
+        "endpoint_missing": "не заполнены endpoint или модель",
+        "endpoint_http": "endpoint ответил HTTP {code}",
+        "endpoint_down": "endpoint недоступен: ",
+        "endpoint_ok": "endpoint и модель «{model}» доступны",
+        "model_hint": " Провайдер сейчас эту модель не пропускает — "
+                      "попробуй другую в настройках.",
+        "model_down": "endpoint доступен, но модель «{model}» не отвечает: {err}{hint}",
+        "tool_disabled": "выключен в настройках",
+        "tool_not_configured": "не настроен: укажи endpoint и модель "
+                               "(или настрой основную LLM)",
+        "tool_available": "доступен (HTTP {code})",
+        "searxng_missing": "не настроен: укажи URL SearXNG",
+        "brave_missing": "не настроен: нужен ключ Brave",
+        "tool_configured": "настроен (проверим при первом запросе)",
+        "tool_unexpected": "неожиданный ответ: HTTP {code}",
+        "tool_unreachable": "недоступен: ",
+        "image_gen_off": "Инструмент image_gen недоступен",
+        "image_dl_failed": "не удалось скачать картинку: {err}",
+        "image_gen_empty": "image_gen вернул пустой результат",
+        "image_edit_off": "Инструмент image_edit недоступен",
+        "no_image_to_edit": "Нет изображения для редактирования — "
+                            "прикрепи картинку к сообщению",
+        "image_edit_empty": "image_edit вернул пустой результат",
+        "search_off": "Поиск в интернете выключен в настройках",
+        "empty_query": "пустой запрос",
+        "search_failed": "поиск не сработал ({provider}): ",
+        "tts_no_endpoint": "TTS: не указан endpoint",
+        "internal_error": "внутренняя ошибка сервера: ",
+        "internal_error_short": "внутренняя ошибка: ",
+    },
+    "en": {
+        "pin_range": "PIN: 3 to 8 digits",
+        "pin_wrong_current": "Wrong current PIN",
+        "pin_wrong": "Wrong PIN",
+        "untitled": "Untitled",
+        "dialog_not_found": "Chat not found",
+        "no_file": "no file",
+        "bad_role": "bad role",
+        "empty_fact": "empty fact",
+        "bad_data_url": "expected data:image/...base64",
+        "bad_base64": "corrupted base64",
+        "too_big_image": "image larger than 12 MB",
+        "not_configured": "LLM is not configured. Open “Settings” and set the "
+                          "endpoint, model and (if needed) the key.",
+        "continue_instr": "[System] Your previous answer may have been cut off. "
+                          "Continue exactly from the break point, without "
+                          "repeating what was already written. Start directly "
+                          "with the continuation.",
+        "context_compressed": "Context compressed — summary updated.",
+        "llm_request_error": "LLM request error",
+        "provider_down": " — the model provider is temporarily unavailable; "
+                         "try another model in settings.",
+        "empty_response": "The model returned an empty response.",
+        "summary_start": "The conversation is long — compressing the older "
+                         "part into a summary…",
+        "summary_done": "Summary ready (compressed {n} messages, ~{t} tokens).",
+        "existing_summary": "Existing summary:",
+        "fragment": "Conversation fragment:",
+        "role_user": "User",
+        "role_assistant": "Assistant",
+        "summ_prompt": "You summarize conversation fragments. Compress into a "
+                       "brief coherent summary (5–10 sentences), preserving "
+                       "facts, decisions, names, numbers and agreements. Only "
+                       "the summary, without introductions.",
+        "summ_failed": "Summarization failed: ",
+        "summ_empty": "Summarization returned an empty response",
+        "summary_block": "Summary of the earlier part of the conversation:\n",
+        "tool_result": 'Tool result "{name}": ',
+        "tool_error": 'Tool "{name}" returned an error: {err}. Honestly tell '
+                      'the user that the tool failed, and do not invent a result.',
+        "tool_result_plain": "Tool result: ",
+        "endpoint_missing": "endpoint or model is not set",
+        "endpoint_http": "endpoint responded HTTP {code}",
+        "endpoint_down": "endpoint unreachable: ",
+        "endpoint_ok": "endpoint and model “{model}” are reachable",
+        "model_hint": " The provider is currently not serving this model — "
+                      "try another one in settings.",
+        "model_down": "endpoint is reachable, but model “{model}” is not "
+                      "responding: {err}{hint}",
+        "tool_disabled": "disabled in settings",
+        "tool_not_configured": "not configured: set endpoint and model "
+                               "(or configure the main LLM)",
+        "tool_available": "available (HTTP {code})",
+        "searxng_missing": "not configured: set the SearXNG URL",
+        "brave_missing": "not configured: a Brave key is required",
+        "tool_configured": "configured (will be checked on the first request)",
+        "tool_unexpected": "unexpected response: HTTP {code}",
+        "tool_unreachable": "unavailable: ",
+        "image_gen_off": "The image_gen tool is unavailable",
+        "image_dl_failed": "failed to download the image: {err}",
+        "image_gen_empty": "image_gen returned an empty result",
+        "image_edit_off": "The image_edit tool is unavailable",
+        "no_image_to_edit": "No image to edit — attach a picture to a message "
+                            "first",
+        "image_edit_empty": "image_edit returned an empty result",
+        "search_off": "Web search is disabled in settings",
+        "empty_query": "empty query",
+        "search_failed": "search failed ({provider}): ",
+        "tts_no_endpoint": "TTS: no endpoint set",
+        "internal_error": "internal server error: ",
+        "internal_error_short": "internal error: ",
+    },
+}
+
+
+def lang_of(headers):
+    try:
+        l = (headers.get("X-Lang") or "ru").lower()
+    except Exception:
+        l = "ru"
+    return "en" if l.startswith("en") else "ru"
+
+
+def ST(lang, key, **kw):
+    d = SERVER_TXT.get(lang) or SERVER_TXT["ru"]
+    s = d.get(key) or SERVER_TXT["ru"].get(key) or key
+    if kw:
+        try:
+            s = s.format(**kw)
+        except Exception:
+            pass
+    return s
+
+
+def build_system_prompt(conn, s, lang="ru"):
+    en = lang == "en"
+    if en:
+        head = ("You are a helpful assistant in the user's local chat app. "
+                "Respond in the user's language (default — English). "
+                "Format answers in Markdown: code in fenced blocks with the "
+                "language (```...), lists, quotes (>), tables — where "
+                "appropriate.")
+        prof_head, name_w, occ_w = "About the user: ", "name — ", "occupation — "
+        mem_head = "Known facts about the user (from memory):\n"
+        tools_head = ("Available tools (call them with a tag at the end of "
+                      "your message, one per line):")
+        tools_none = "Tools (images, search) are currently unavailable."
+        fmt_w = "Format: "
+        important = ("IMPORTANT about tools: use only the tools in the "
+                     "available list. If a tool outside the list is needed or "
+                     "its call returned an error — tell the user straight, "
+                     "without beating around the bush, that the tool is "
+                     "unavailable or failed. Never fabricate or imitate tool "
+                     "results.")
+        memory_tag = ("If the user shares a significant fact about themselves "
+                      "during the conversation (name, job, preferences, an "
+                      "important event), add a tag at the end of your response: "
+                      "<memory>brief fact</memory> (no more than 1–2 tags per "
+                      "response, only genuinely new facts).")
+    else:
+        head = ("Ты — полезный ассистент в локальном чат-приложении "
+                "пользователя. "
+                "Отвечай на языке пользователя (по умолчанию — по-русски). "
+                "Оформляй ответы в Markdown: код — в блоках кода с указанием "
+                "языка "
+                "(```...), списки, цитаты (>), таблицы — где уместно.")
+        prof_head, name_w, occ_w = "Сведения о пользователе: ", "имя — ", "род занятий — "
+        mem_head = "Известные факты о пользователе (из памяти):\n"
+        tools_head = ("Доступные инструменты (вызывай тегом в конце сообщения, "
+                      "одной строкой):")
+        tools_none = "Инструменты (изображения, поиск) сейчас недоступны."
+        fmt_w = "Формат: "
+        important = ("ВАЖНО про инструменты: используй только те, что в списке "
+                     "доступных. Если нужен инструмент вне списка или его вызов "
+                     "вернул ошибку — прямо, без обиняков скажи пользователю, "
+                     "что инструмент недоступен или не сработал. Никогда не "
+                     "выдумывай и не имитируй результат работы инструментов.")
+        memory_tag = ("Если в разговоре пользователь сообщил значимый факт о "
+                      "себе "
+                      "(имя, работа, предпочтения, важное событие), добавь в "
+                      "конец "
+                      "ответа тег: <memory>краткий факт</memory> (не более "
+                      "1–2 тегов на ответ, только реально новые факты).")
+    parts = [head]
     p = s.get("profile") or {}
     if p.get("name") or p.get("occupation"):
         bits = []
         if p.get("name"):
-            bits.append("имя — " + p["name"])
+            bits.append(name_w + p["name"])
         if p.get("occupation"):
-            bits.append("род занятий — " + p["occupation"])
-        parts.append("Сведения о пользователе: " + "; ".join(bits) + ".")
+            bits.append(occ_w + p["occupation"])
+        parts.append(prof_head + "; ".join(bits) + ".")
     memories = conn.execute(
         "SELECT text FROM memories WHERE active=1 ORDER BY id").fetchall()
     if memories:
         facts = "\n".join(f"{i+1}. {m['text']}" for i, m in enumerate(memories))
-        parts.append("Известные факты о пользователе (из памяти):\n" + facts)
+        parts.append(mem_head + facts)
     avail = [name for name in ("image_gen", "image_edit", "web_search")
              if tool_available(s, name)]
     if avail:
-        lines = ["Доступные инструменты (вызывай тегом в конце сообщения, одной строкой):"]
+        lines = [tools_head]
         if "image_gen" in avail:
-            lines.append('- image_gen — генерация изображения по описанию. '
-                         'Формат: <tool name="image_gen">{"prompt": "описание"}</tool>')
+            lines.append('- image_gen — '
+                         + ('generate an image from a description. ' if en
+                            else 'генерация изображения по описанию. ')
+                         + fmt_w + '<tool name="image_gen">{"prompt": "'
+                         + ('description' if en else 'описание') + '"}</tool>')
         if "image_edit" in avail:
-            lines.append('- image_edit — редактирование изображения пользователя '
-                         '(берётся последнее прикреплённое изображение диалога). '
-                         'Формат: <tool name="image_edit">{"prompt": "что сделать"}</tool>')
+            lines.append('- image_edit — '
+                         + ("edit the user's image (the last attached image "
+                            "of the dialog is used). " if en
+                            else 'редактирование изображения пользователя '
+                                 '(берётся последнее прикреплённое изображение '
+                                 'диалога). ')
+                         + fmt_w + '<tool name="image_edit">{"prompt": "'
+                         + ('what to do' if en else 'что сделать') + '"}</tool>')
         if "web_search" in avail:
-            lines.append('- web_search — поиск в интернете. '
-                         'Формат: <tool name="web_search">{"query": "запрос"}</tool>')
+            lines.append('- web_search — '
+                         + ('search the internet. ' if en
+                            else 'поиск в интернете. ')
+                         + fmt_w + '<tool name="web_search">{"query": "'
+                         + ('query' if en else 'запрос') + '"}</tool>')
         parts.append("\n".join(lines))
     else:
-        parts.append("Инструменты (изображения, поиск) сейчас недоступны.")
-    parts.append(
-        "ВАЖНО про инструменты: используй только те, что в списке доступных. "
-        "Если нужен инструмент вне списка или его вызов вернул ошибку — прямо, "
-        "без обиняков скажи пользователю, что инструмент недоступен или не сработал. "
-        "Никогда не выдумывай и не имитируй результат работы инструментов."
-    )
-    parts.append(
-        "Если в разговоре пользователь сообщил значимый факт о себе (имя, работа, "
-        "предпочтения, важное событие), добавь в конец ответа тег: "
-        "<memory>краткий факт</memory> (не более 1–2 тегов на ответ, только реально "
-        "новые факты)."
-    )
+        parts.append(tools_none)
+    parts.append(important)
+    parts.append(memory_tag)
     return "\n\n".join(parts)
 
 
-def build_messages(conn, dialog, s):
-    msgs = [{"role": "system", "content": build_system_prompt(conn, s)}]
+def build_messages(conn, dialog, s, lang="ru"):
+    en = lang == "en"
+    msgs = [{"role": "system", "content": build_system_prompt(conn, s, lang)}]
     budget = int(s["llm"].get("max_context") or 8192) - 512
     budget -= estimate_tokens(msgs[0]["content"])
     if dialog["summary"]:
-        block = "Краткое содержание более ранней части диалога:\n" + dialog["summary"]
+        block = ST(lang, "summary_block") + dialog["summary"]
         msgs.append({"role": "system", "content": block})
         budget -= estimate_tokens(block)
     rows = messages_for_context(conn, dialog["id"], dialog["summary_upto"])
@@ -390,15 +606,14 @@ def build_messages(conn, dialog, s):
                 obj = json.loads(content)
                 name = obj.get("tool", "?")
                 if obj.get("ok"):
-                    content = ("Результат инструмента «" + name + "»: " +
+                    content = (ST(lang, "tool_result", name=name) +
                                json.dumps(obj, ensure_ascii=False))
                 else:
-                    content = ("Инструмент «" + name + "» вернул ошибку: " +
-                               str(obj.get("error", "неизвестная")) +
-                               ". Честно сообщи пользователю, что инструмент "
-                               "не сработал, и не выдумывай результат.")
+                    content = ST(lang, "tool_error", name=name,
+                                 err=obj.get("error")
+                                 or ("unknown" if en else "неизвестная"))
             except (json.JSONDecodeError, TypeError, ValueError):
-                content = "Результат инструмента: " + content
+                content = ST(lang, "tool_result_plain") + content
         msgs.append({"role": role, "content": content})
     return msgs
 
@@ -445,7 +660,7 @@ def upstream_error_text(e):
 # Суммаризация
 # ---------------------------------------------------------------------------
 
-def maybe_summarize(conn, dialog, s, emit):
+def maybe_summarize(conn, dialog, s, emit, lang="ru"):
     """Сжимает старую часть диалога в summary. Атомарно: единственное состояние
     меняется одним UPDATE после успешного ответа LLM; при обрыве БД не тронута,
     суммаризация повторится при следующем запросе."""
@@ -455,7 +670,7 @@ def maybe_summarize(conn, dialog, s, emit):
     total = sum(estimate_tokens(m["content"]) for m in rows)
     if total <= thr or len(rows) < 4:
         return
-    emit({"type": "status", "text": "Диалог длинный — сжимаю старую часть в резюме…"})
+    emit({"type": "status", "text": ST(lang, "summary_start")})
     keep_budget = thr // 2
     keep, split = 0, len(rows)
     for i, m in enumerate(reversed(rows)):
@@ -475,18 +690,16 @@ def maybe_summarize(conn, dialog, s, emit):
         return
     frag = []
     if dialog["summary"]:
-        frag.append("Уже имеющееся резюме:\n" + dialog["summary"])
-    frag.append("Фрагмент диалога:")
+        frag.append(ST(lang, "existing_summary") + "\n" + dialog["summary"])
+    frag.append(ST(lang, "fragment"))
     for m in old:
-        who = "Пользователь" if m["role"] != "assistant" else "Ассистент"
+        who = (ST(lang, "role_user") if m["role"] != "assistant"
+               else ST(lang, "role_assistant"))
         frag.append(f"{who}: {m['content']}")
     payload = {
         "model": s["llm"]["model"],
         "messages": [
-            {"role": "system",
-             "content": "Ты суммаризируй куски диалога. Сожми в кратное связное "
-                        "резюме (5–10 предложений), сохранив факты, решения, имена, "
-                        "числа и договорённости. Только резюме, без вступлений."},
+            {"role": "system", "content": ST(lang, "summ_prompt")},
             {"role": "user", "content": "\n\n".join(frag)},
         ],
         "stream": False,
@@ -496,15 +709,15 @@ def maybe_summarize(conn, dialog, s, emit):
             obj = json.load(resp)
         summary = obj["choices"][0]["message"]["content"].strip()
     except Exception as e:
-        raise RuntimeError("Суммаризация не удалась: " + upstream_error_text(e))
+        raise RuntimeError(ST(lang, "summ_failed") + upstream_error_text(e))
     if not summary:
-        raise RuntimeError("Суммаризация вернула пустой ответ")
+        raise RuntimeError(ST(lang, "summ_empty"))
     conn.execute(
         "UPDATE dialogs SET summary=?, summary_upto=? WHERE id=?",
         (summary, old[-1]["id"], dialog["id"]))
     conn.commit()
     emit({"type": "status",
-          "text": f"Резюме готово (сжато {len(old)} сообщений, ~{total} токенов)."})
+          "text": ST(lang, "summary_done", n=len(old), t=total)})
 
 
 # ---------------------------------------------------------------------------
@@ -528,13 +741,15 @@ class SSE:
 
 
 def handle_chat(handler, body):
+    lang = lang_of(handler.headers)
     dialog_id = body.get("dialog_id")
     mode = body.get("mode", "normal")
     conn = db()
     try:
         dialog = conn.execute("SELECT * FROM dialogs WHERE id=?", (dialog_id,)).fetchone()
         if not dialog:
-            return json_resp(handler, 404, {"error": "Диалог не найден"})
+            return json_resp(handler, 404,
+                             {"error": ST(lang, "dialog_not_found")})
         if mode == "regenerate":
             conn.execute(
                 "DELETE FROM messages WHERE id = (SELECT id FROM messages "
@@ -545,18 +760,17 @@ def handle_chat(handler, body):
         s = dict(s)
         s["pin_hash"] = None  # ключи не наружу через промпт
         if not (s["llm"].get("base_url") and s["llm"].get("model")):
-            msg = ("LLM не настроен. Открой «Настройки» и укажи endpoint, "
-                   "модель и (если нужен) ключ.")
+            msg = ST(lang, "not_configured")
             add_message(conn, dialog_id, "assistant", "", status="error", error_text=msg)
             sse = SSE(handler)
             sse.open()
             sse.send({"type": "error", "text": msg})
             return
         try:
-            maybe_summarize(conn, dialog, s, lambda o: None)
+            maybe_summarize(conn, dialog, s, lambda o: None, lang)
         except RuntimeError:
             pass  # не блокируем чат из-за суммаризации; повторим в следующий раз
-        messages = build_messages(conn, dialog, s)
+        messages = build_messages(conn, dialog, s, lang)
         if mode == "continue":
             last_asst = conn.execute(
                 "SELECT content FROM messages WHERE dialog_id=? AND role='assistant' "
@@ -564,27 +778,25 @@ def handle_chat(handler, body):
             if last_asst:
                 messages.append({
                     "role": "user",
-                    "content": "[Система] Твой предыдущий ответ мог оборваться. "
-                               "Продолжи ровно с места обрыва, не повторяя уже "
-                               "написанное. Начинай сразу с продолжения."})
+                    "content": ST(lang, "continue_instr")})
         sse = SSE(handler)
         sse.open()
         # суммаризация могла сработать — сообщим клиенту статусами
         pending_status = conn.execute(
             "SELECT summary, summary_upto FROM dialogs WHERE id=?", (dialog_id,)).fetchone()
         if pending_status["summary_upto"] > dialog["summary_upto"]:
-            sse.send({"type": "status", "text": "Контекст сжат — резюме обновлено."})
+            sse.send({"type": "status",
+                      "text": ST(lang, "context_compressed")})
         payload = {"model": s["llm"]["model"], "messages": messages, "stream": True}
         accumulated = []
         client_gone = False
         try:
             resp = upstream_request(s, "/chat/completions", payload, timeout=600)
         except Exception as e:
-            text = "Ошибка запроса к LLM"
+            text = ST(lang, "llm_request_error")
             detail = upstream_error_text(e)
             if isinstance(e, urllib.error.HTTPError) and e.code >= 500:
-                detail += (" — провайдер модели временно недоступен; "
-                           "попробуй другую модель в настройках.")
+                detail += ST(lang, "provider_down")
             add_message(conn, dialog_id, "assistant", "", status="error",
                         error_text=detail)
             try:
@@ -645,13 +857,13 @@ def handle_chat(handler, body):
             return
         if not full.strip():
             add_message(conn, dialog_id, "assistant", "", status="error",
-                        error_text="Модель вернула пустой ответ.")
-            sse.send({"type": "error", "text": "Модель вернула пустой ответ."})
+                        error_text=ST(lang, "empty_response"))
+            sse.send({"type": "error", "text": ST(lang, "empty_response")})
             return
         mid = add_message(conn, dialog_id, "assistant", full, status="ok")
         touch_dialog(conn, dialog_id)
         ensure_title(conn, conn.execute("SELECT * FROM dialogs WHERE id=?",
-                                        (dialog_id,)).fetchone())
+                                        (dialog_id,)).fetchone(), lang)
         conn.commit()
         try:
             sse.send({"type": "done", "message_id": mid})
@@ -702,9 +914,10 @@ def save_image_bytes(data):
 
 
 def tool_image_gen(handler, body, s):
+    lang = lang_of(handler.headers)
     cfg = tool_cfg(s, "image_gen")
     if not tool_available(s, "image_gen"):
-        return json_resp(handler, 400, {"error": "Инструмент image_gen недоступен"})
+        return json_resp(handler, 400, {"error": ST(lang, "image_gen_off")})
     payload = {"model": cfg["model"], "prompt": body.get("prompt", ""), "n": 1}
     if body.get("size"):
         payload["size"] = body["size"]
@@ -728,15 +941,18 @@ def tool_image_gen(handler, body, s):
             with urllib.request.urlopen(item["url"], timeout=120) as r2:
                 data = r2.read()
         except Exception as e:
-            return json_resp(handler, 502, {"error": "не удалось скачать картинку: %s" % e})
+            return json_resp(handler, 502,
+                             {"error": ST(lang, "image_dl_failed", err=e)})
     else:
-        return json_resp(handler, 502, {"error": "image_gen вернул пустой результат"})
+        return json_resp(handler, 502,
+                         {"error": ST(lang, "image_gen_empty")})
     return json_resp(handler, 200, {"image_url": save_image_bytes(data)})
 
 
 def tool_image_edit(handler, body, s, dialog_id=None):
+    lang = lang_of(handler.headers)
     if not tool_available(s, "image_edit"):
-        return json_resp(handler, 400, {"error": "Инструмент image_edit недоступен"})
+        return json_resp(handler, 400, {"error": ST(lang, "image_edit_off")})
     cfg = tool_cfg(s, "image_edit")
     # исходное изображение: явное или последнее в диалоге
     img_path = None
@@ -759,8 +975,7 @@ def tool_image_edit(handler, body, s, dialog_id=None):
                     break
     if not img_path or not os.path.exists(img_path):
         return json_resp(handler, 400,
-                         {"error": "Нет изображения для редактирования — "
-                                   "прикрепи картинку к сообщению"})
+                         {"error": ST(lang, "no_image_to_edit")})
     with open(img_path, "rb") as f:
         img_bytes = f.read()
     boundary = "----llmlauncher" + uuid.uuid4().hex
@@ -794,7 +1009,8 @@ def tool_image_edit(handler, body, s, dialog_id=None):
         with urllib.request.urlopen(item["url"], timeout=120) as r2:
             data = r2.read()
     else:
-        return json_resp(handler, 502, {"error": "image_edit вернул пустой результат"})
+        return json_resp(handler, 502,
+                         {"error": ST(lang, "image_edit_empty")})
     return json_resp(handler, 200, {"image_url": save_image_bytes(data)})
 
 
@@ -836,12 +1052,13 @@ class DDGParser(HTMLParser):
 
 
 def tool_web_search(handler, body, s):
+    lang = lang_of(handler.headers)
     cfg = s["tools"]["web_search"]
     if not cfg.get("enabled"):
-        return json_resp(handler, 400, {"error": "Поиск в интернете выключен в настройках"})
+        return json_resp(handler, 400, {"error": ST(lang, "search_off")})
     query = (body.get("query") or "").strip()
     if not query:
-        return json_resp(handler, 400, {"error": "пустой запрос"})
+        return json_resp(handler, 400, {"error": ST(lang, "empty_query")})
     provider = cfg.get("provider", "ddg")
     try:
         if provider == "searxng":
@@ -872,11 +1089,15 @@ def tool_web_search(handler, body, s):
             results = p.results[:6]
         return json_resp(handler, 200, {"results": results, "query": query})
     except Exception as e:
-        return json_resp(handler, 502, {"error": f"поиск не сработал ({provider}): "
-                                                 f"{upstream_error_text(e) if isinstance(e, urllib.error.HTTPError) else e}"})
+        return json_resp(handler, 502,
+                         {"error": ST(lang, "search_failed", provider=provider)
+                                  + (upstream_error_text(e)
+                                     if isinstance(e, urllib.error.HTTPError)
+                                     else str(e))})
 
 
 def tool_check(handler, s):
+    lang = lang_of(handler.headers)
     """Проверка доступности инструментов: честный статус по каждому.
 
     Статусы разделены: выключен / не настроен / доступен / ошибка.
@@ -886,15 +1107,14 @@ def tool_check(handler, s):
     for name in ("image_gen", "image_edit", "web_search"):
         t = s["tools"].get(name) or {}
         if not t.get("enabled"):
-            out[name] = {"ok": False, "detail": "выключен в настройках"}
+            out[name] = {"ok": False, "detail": ST(lang, "tool_disabled")}
             continue
         if name in ("image_gen", "image_edit"):
             cfg = tool_cfg(s, name)
             if not (cfg.get("base_url") or "").strip() or \
                     not (cfg.get("model") or "").strip():
                 out[name] = {"ok": False,
-                             "detail": "не настроен: укажи endpoint и модель "
-                                       "(или настрой основную LLM)"}
+                             "detail": ST(lang, "tool_not_configured")}
                 continue
             try:
                 url = cfg["base_url"].rstrip("/") + "/models"
@@ -904,7 +1124,8 @@ def tool_check(handler, s):
                 req = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(req, timeout=15) as r:
                     out[name] = {"ok": 200 <= r.status < 400,
-                                 "detail": "доступен (HTTP %d)" % r.status}
+                                 "detail": ST(lang, "tool_available",
+                                              code=r.status)}
             except Exception as e:
                 out[name] = {"ok": False,
                              "detail": upstream_error_text(e)[:200]}
@@ -913,14 +1134,15 @@ def tool_check(handler, s):
             prov = cfg.get("provider", "ddg")
             if prov == "searxng" and not (cfg.get("searxng_url") or "").strip():
                 out[name] = {"ok": False,
-                             "detail": "не настроен: укажи URL SearXNG"}
+                             "detail": ST(lang, "searxng_missing")}
                 continue
             if prov == "brave" and not (cfg.get("brave_key") or "").strip():
-                out[name] = {"ok": False, "detail": "не настроен: нужен ключ Brave"}
+                out[name] = {"ok": False,
+                             "detail": ST(lang, "brave_missing")}
                 continue
             if prov != "ddg":
                 out[name] = {"ok": True,
-                             "detail": "настроен (проверим при первом запросе)"}
+                             "detail": ST(lang, "tool_configured")}
                 continue
             try:
                 url = "https://html.duckduckgo.com/html/?q=test"
@@ -931,18 +1153,20 @@ def tool_check(handler, s):
                     code = r.status
                 out[name] = {
                     "ok": ok,
-                    "detail": ("доступен (HTTP %d)" % code) if ok
-                    else ("неожиданный ответ: HTTP %d" % code)}
+                    "detail": (ST(lang, "tool_available", code=code) if ok
+                               else ST(lang, "tool_unexpected", code=code))}
             except Exception as e:
                 out[name] = {"ok": False,
-                             "detail": "недоступен: " + str(e)[:160]}
+                             "detail": ST(lang, "tool_unreachable")
+                             + str(e)[:160]}
     return json_resp(handler, 200, out)
 
 
 def handle_tts(handler, body, s):
+    lang = lang_of(handler.headers)
     base = (s["tts"].get("base_url") or s["llm"].get("base_url") or "").strip()
     if not base:
-        return json_resp(handler, 400, {"error": "TTS: не указан endpoint"})
+        return json_resp(handler, 400, {"error": ST(lang, "tts_no_endpoint")})
     payload = {"model": s["tts"].get("model") or "tts-1",
                "voice": s["tts"].get("voice") or "alloy",
                "input": body.get("text", "")}
@@ -989,7 +1213,7 @@ def json_resp(handler, code, obj):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "LLMLauncher/1.0.0"
+    server_version = "AIPTEC-LLMLauncher/1.0.0"
 
     def log_message(self, fmt, *args):
         pass  # тишина в консоли
@@ -1006,7 +1230,8 @@ class Handler(BaseHTTPRequestHandler):
             self.log_error("internal error: %s", e)
             try:
                 body = json.dumps(
-                    {"error": "внутренняя ошибка сервера: " + str(e)[:200]},
+                    {"error": ST(lang_of(self.headers), "internal_error")
+                     + str(e)[:200]},
                     ensure_ascii=False).encode("utf-8")
                 self.send_response(500)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1073,12 +1298,14 @@ class Handler(BaseHTTPRequestHandler):
             return json_resp(self, 200, s)
 
         if path == "/api/llm/check":
+            lang = lang_of(self.headers)
             s = get_settings()
             base = (s["llm"].get("base_url") or "").strip()
             model = (s["llm"].get("model") or "").strip()
             if not base or not model:
                 return json_resp(self, 200, {
-                    "ok": False, "detail": "не заполнены endpoint или модель"})
+                    "ok": False,
+                    "detail": ST(lang, "endpoint_missing")})
             headers = {}
             key = (s["llm"].get("api_key") or "").strip()
             if key:
@@ -1091,11 +1318,12 @@ class Handler(BaseHTTPRequestHandler):
                     if r.status != 200:
                         return json_resp(self, 200, {
                             "ok": False,
-                            "detail": "endpoint ответил HTTP %d" % r.status})
+                            "detail": ST(lang, "endpoint_http",
+                                         code=r.status)})
             except Exception as e:
                 return json_resp(self, 200, {
                     "ok": False,
-                    "detail": "endpoint недоступен: "
+                    "detail": ST(lang, "endpoint_down")
                               + upstream_error_text(e)[:200]})
             # 2) модель реально отвечает? Проверяем её же минимальным запросом —
             # иначе получается «проверка зелёная, а чат не работает».
@@ -1108,16 +1336,15 @@ class Handler(BaseHTTPRequestHandler):
                     r.read()
                 return json_resp(self, 200, {
                     "ok": True,
-                    "detail": "endpoint и модель «%s» доступны" % model})
+                    "detail": ST(lang, "endpoint_ok", model=model)})
             except Exception as e:
                 hint = ""
                 if isinstance(e, urllib.error.HTTPError) and e.code >= 500:
-                    hint = (" Провайдер сейчас эту модель не пропускает — "
-                            "попробуй другую в настройках.")
+                    hint = ST(lang, "model_hint")
                 return json_resp(self, 200, {
                     "ok": False,
-                    "detail": ("endpoint доступен, но модель «%s» не отвечает: %s%s"
-                               % (model, upstream_error_text(e)[:220], hint))})
+                    "detail": ST(lang, "model_down", model=model,
+                                 err=upstream_error_text(e)[:220], hint=hint)})
 
         if path == "/api/dialogs":
             archived = 1 if q.get("archived", ["0"])[0] == "1" else 0
@@ -1142,7 +1369,9 @@ class Handler(BaseHTTPRequestHandler):
                                   (int(m.group(1)),)).fetchone()
             conn.close()
             if not dialog:
-                return json_resp(self, 404, {"error": "Диалог не найден"})
+                return json_resp(self, 404,
+                                 {"error": ST(lang_of(self.headers),
+                                              "dialog_not_found")})
             return json_resp(self, 200, {
                 "dialog": dict(dialog), "messages": [dict(r) for r in rows]})
 
@@ -1194,7 +1423,8 @@ class Handler(BaseHTTPRequestHandler):
             p = self.safe_path(IMAGES, os.path.basename(path))
             if p and self.send_file(p):
                 return
-            return json_resp(self, 404, {"error": "нет файла"})
+            return json_resp(self, 404,
+                             {"error": ST(lang_of(self.headers), "no_file")})
 
         # статика
         rel = path.lstrip("/") or "index.html"
@@ -1220,14 +1450,15 @@ class Handler(BaseHTTPRequestHandler):
             return json_resp(self, 200, merged)
 
         if path == "/api/pin/set":
-            ok, msg = set_pin(str(body.get("pin", "")), body.get("current"))
+            ok, msg = set_pin(str(body.get("pin", "")), body.get("current"),
+                              lang_of(self.headers))
             return json_resp(self, 200 if ok else 400, {"ok": ok, "message": msg})
 
         if path == "/api/pin/verify":
             return json_resp(self, 200, {"ok": verify_pin(str(body.get("pin", "")))})
 
         if path == "/api/pin/remove":
-            ok, msg = remove_pin(body.get("current"))
+            ok, msg = remove_pin(body.get("current"), lang_of(self.headers))
             return json_resp(self, 200 if ok else 400, {"ok": ok, "message": msg})
 
         if path == "/api/dialogs":
@@ -1246,17 +1477,21 @@ class Handler(BaseHTTPRequestHandler):
             dialog_id = int(m.group(1))
             role = body.get("role", "user")
             if role not in ("user", "assistant", "tool"):
-                return json_resp(self, 400, {"error": "плохая роль"})
+                return json_resp(self, 400,
+                                 {"error": ST(lang_of(self.headers), "bad_role")})
             conn = db()
             if not conn.execute("SELECT 1 FROM dialogs WHERE id=?",
                                 (dialog_id,)).fetchone():
                 conn.close()
-                return json_resp(self, 404, {"error": "Диалог не найден"})
+                return json_resp(self, 404,
+                                 {"error": ST(lang_of(self.headers),
+                                              "dialog_not_found")})
             mid = add_message(conn, dialog_id, role, body.get("content", ""),
                               status=body.get("status", "ok"),
                               error_text=body.get("error_text"))
             ensure_title(conn, conn.execute("SELECT * FROM dialogs WHERE id=?",
-                                            (dialog_id,)).fetchone())
+                                            (dialog_id,)).fetchone(),
+                         lang_of(self.headers))
             touch_dialog(conn, dialog_id)
             conn.commit()
             conn.close()
@@ -1272,7 +1507,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.log_error("chat error: %s", e)
                 try:
                     json_resp(self, 500,
-                              {"error": "внутренняя ошибка: " + str(e)[:200]})
+                              {"error": ST(lang_of(self.headers),
+                                           "internal_error_short")
+                               + str(e)[:200]})
                 except Exception:
                     pass
             return
@@ -1280,7 +1517,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/memories":
             text = (body.get("text") or "").strip()
             if not text:
-                return json_resp(self, 400, {"error": "пустой факт"})
+                return json_resp(self, 400,
+                                 {"error": ST(lang_of(self.headers),
+                                              "empty_fact")})
             conn = db()
             cur = conn.execute(
                 "INSERT INTO memories(text, source_dialog_id, created_at, active) "
@@ -1307,14 +1546,20 @@ class Handler(BaseHTTPRequestHandler):
             data_url = body.get("data", "")
             mimg = re.fullmatch(r"data:image/[\w.+-]+;base64,(.+)", data_url, re.S)
             if not mimg:
-                return json_resp(self, 400, {"error": "ожидался data:image/...base64"})
+                return json_resp(self, 400,
+                                 {"error": ST(lang_of(self.headers),
+                                              "bad_data_url")})
             import base64
             try:
                 raw = base64.b64decode(mimg.group(1))
             except Exception:
-                return json_resp(self, 400, {"error": "битый base64"})
+                return json_resp(self, 400,
+                                 {"error": ST(lang_of(self.headers),
+                                              "bad_base64")})
             if len(raw) > 12 * 1024 * 1024:
-                return json_resp(self, 400, {"error": "картинка больше 12 МБ"})
+                return json_resp(self, 400,
+                                 {"error": ST(lang_of(self.headers),
+                                              "too_big_image")})
             return json_resp(self, 200, {"image_url": save_image_bytes(raw)})
 
         return json_resp(self, 404, {"error": "not found"})
@@ -1330,7 +1575,9 @@ class Handler(BaseHTTPRequestHandler):
                                   (int(m.group(1)),)).fetchone()
             if not dialog:
                 conn.close()
-                return json_resp(self, 404, {"error": "Диалог не найден"})
+                return json_resp(self, 404,
+                                 {"error": ST(lang_of(self.headers),
+                                              "dialog_not_found")})
             if "title" in body:
                 conn.execute("UPDATE dialogs SET title=? WHERE id=?",
                              (str(body["title"])[:120], dialog["id"]))
@@ -1365,7 +1612,9 @@ class Handler(BaseHTTPRequestHandler):
                                   (int(m.group(1)),)).fetchone()
             if not dialog:
                 conn.close()
-                return json_resp(self, 404, {"error": "Диалог не найден"})
+                return json_resp(self, 404,
+                                 {"error": ST(lang_of(self.headers),
+                                              "dialog_not_found")})
             conn.execute("DELETE FROM dialogs WHERE id=?", (dialog["id"],))
             conn.commit()
             conn.close()
@@ -1393,7 +1642,18 @@ def main():
         return
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     srv.daemon_threads = True  # поток не помешает закрыть консоль
-    print(f"Мой LLM: http://{args.host}:{args.port}  (данные: {DB_PATH})")
+    lan = ""
+    if args.host in ("0.0.0.0", ""):
+        # Узнаём IP в локальной сети, чтобы телефон можно было подключить
+        try:
+            sk = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sk.connect(("8.8.8.8", 80))  # пакет никуда не уходит
+            lan = "  (телефон: http://%s:%d)" % (sk.getsockname()[0], args.port)
+            sk.close()
+        except Exception:
+            pass
+    print(f"AIPTEC LLM Launcher: http://{args.host}:{args.port}  "
+          f"(данные: {DB_PATH}){lan}")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

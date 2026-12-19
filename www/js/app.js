@@ -12,13 +12,20 @@ const App = {
     fillIconSlots();
     this.bindEvents();
     Voice.init();
+    if (window.__LLM_SETUP__) {
+      this.showSetup();
+      return;
+    }
+    if (window.nativeBus || window.capacitor) {
+      this.$("native-server-block").classList.remove("hidden");
+    }
     let st;
     try {
       st = await API.get("/api/state");
     } catch (e) {
       document.body.innerHTML =
-        '<p style="padding:30px;font-family:sans-serif">Сервер недоступен. ' +
-        "Запусти run_server.bat и обнови страницу.</p>";
+        '<p style="padding:30px;font-family:sans-serif">' +
+        escapeHtml(t("err.server_down")) + "</p>";
       return;
     }
     this.state = st;
@@ -42,6 +49,46 @@ const App = {
     this.updateModelBadge();
   },
 
+  /* ── APK: подключение к серверу на компьютере ── */
+
+  showSetup() {
+    document.getElementById("setup-screen").classList.remove("hidden");
+    const inp = this.$("setup-url");
+    let saved = "";
+    try { saved = localStorage.getItem("llm_server_url") || ""; } catch (e) {}
+    inp.value = saved;
+    inp.focus();
+  },
+
+  async connectServer() {
+    const inp = this.$("setup-url");
+    const err = this.$("setup-error");
+    err.textContent = "";
+    let raw = inp.value.trim();
+    if (!raw) { err.textContent = t("setup.bad_url"); return; }
+    if (!/^https?:\/\//i.test(raw)) raw = "http://" + raw;
+    let origin;
+    try { origin = new URL(raw).origin; } catch (e) {
+      err.textContent = t("setup.bad_url"); return;
+    }
+    const btn = this.$("setup-connect");
+    btn.disabled = true;
+    btn.textContent = t("setup.checking");
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      const r = await fetch(origin + "/api/state", { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      try { localStorage.setItem("llm_server_url", origin); } catch (e) {}
+      location.replace(origin + "/?native=1");
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = t("setup.connect");
+      err.textContent = t("setup.fail", { err: e.message });
+    }
+  },
+
   /* ── Тема ── */
 
   applyTheme(theme) {
@@ -63,7 +110,7 @@ const App = {
     const el = this.$("chat-model");
     const model = Settings.data && Settings.data.llm.model;
     const base = Settings.data && Settings.data.llm.base_url;
-    el.textContent = model ? model : "LLM не настроен";
+    el.textContent = model ? model : t("badge.not_configured");
     el.title = base || "";
   },
 
@@ -91,22 +138,23 @@ const App = {
     const list = this.$("dialog-list");
     list.innerHTML = "";
     if (!this.dialogs.length) {
-      list.innerHTML = '<div class="msg-status" style="padding:12px">Диалогов пока нет</div>';
+      list.innerHTML = '<div class="msg-status" style="padding:12px">' +
+        escapeHtml(t("dialogs.empty")) + "</div>";
       return;
     }
     for (const d of this.dialogs) {
       const item = document.createElement("div");
       item.className = "dialog-item";
       item.dataset.id = d.id;
-      const title = d.title || "Новый диалог";
+      const title = d.title || t("new_chat");
       const preview = (d.last_msg || "").replace(/[#>*`]/g, "").slice(0, 60);
       item.innerHTML =
         '<div class="d-title">' + escapeHtml(title) + "</div>" +
         '<div class="d-preview">' + escapeHtml(preview) + "</div>" +
         '<div class="d-actions">' +
-        '<button data-act="rename" title="Переименовать">' + icon("pencil", 14) + "</button>" +
-        '<button data-act="archive" title="В архив">' + icon("archive", 14) + "</button>" +
-        '<button data-act="delete" title="Удалить">' + icon("trash", 14) + "</button>" +
+        '<button data-act="rename" title="' + escapeHtml(t("rename")) + '">' + icon("pencil", 14) + "</button>" +
+        '<button data-act="archive" title="' + escapeHtml(t("archive")) + '">' + icon("archive", 14) + "</button>" +
+        '<button data-act="delete" title="' + escapeHtml(t("delete")) + '">' + icon("trash", 14) + "</button>" +
         "</div>";
       item.addEventListener("click", (e) => {
         const btn = e.target.closest("button");
@@ -130,24 +178,23 @@ const App = {
 
   async dialogAction(act, d) {
     if (act === "rename") {
-      const title = await modalPrompt("Новое название диалога", d.title);
+      const title = await modalPrompt(t("rename_prompt"), d.title);
       if (title === null) return;
       await API.patch(`/api/dialogs/${d.id}`, { title });
       if (Chat.currentId === d.id)
-        this.$("chat-title").textContent = title || "Новый диалог";
+        this.$("chat-title").textContent = title || t("new_chat");
       this.loadDialogs();
     } else if (act === "archive") {
       await API.patch(`/api/dialogs/${d.id}`, { archived: true });
-      toast("Диалог убран в архив");
+      toast(t("toast.archived"));
       if (Chat.currentId === d.id) Chat.newChat();
       this.loadDialogs();
     } else if (act === "delete") {
-      const ok = await modalConfirm(
-        `Удалить диалог «${d.title || "Новый диалог"}» (${d.msg_count || 0} сообщ.)? ` +
-        "Это необратимо.");
+      const ok = await modalConfirm(t("confirm.delete_dialog", {
+        title: d.title || t("new_chat"), count: d.msg_count || 0 }));
       if (!ok) return;
       await API.del(`/api/dialogs/${d.id}`);
-      toast("Диалог удалён");
+      toast(t("toast.deleted"));
       if (Chat.currentId === d.id) Chat.newChat();
       this.loadDialogs();
     }
@@ -158,19 +205,19 @@ const App = {
     const box = this.$("archive-list");
     box.innerHTML = "";
     if (!list.length) {
-      box.innerHTML = '<div class="msg-status">Архив пуст</div>';
+      box.innerHTML = '<div class="msg-status">' + escapeHtml(t("archive.empty")) + "</div>";
       return;
     }
     for (const d of list) {
       const item = document.createElement("div");
       item.className = "dialog-item";
       item.innerHTML =
-        '<div class="d-title">' + escapeHtml(d.title || "Новый диалог") + "</div>" +
+        '<div class="d-title">' + escapeHtml(d.title || t("new_chat")) + "</div>" +
         '<div class="d-preview">' + fmtDate(d.updated_at) + " · " +
-        (d.msg_count || 0) + " сообщ.</div>" +
+        (d.msg_count || 0) + " " + escapeHtml(t("count.msgs")) + "</div>" +
         '<div class="d-actions" style="display:flex">' +
-        '<button data-act="unarchive" title="Вернуть">' + icon("corner-up-left", 14) + "</button>" +
-        '<button data-act="delete" title="Удалить">' + icon("trash", 14) + "</button>" +
+        '<button data-act="unarchive" title="' + escapeHtml(t("unarchive")) + '">' + icon("corner-up-left", 14) + "</button>" +
+        '<button data-act="delete" title="' + escapeHtml(t("delete")) + '">' + icon("trash", 14) + "</button>" +
         "</div>";
       item.addEventListener("click", async (e) => {
         const btn = e.target.closest("button");
@@ -178,11 +225,11 @@ const App = {
           e.stopPropagation();
           if (btn.dataset.act === "unarchive") {
             await API.patch(`/api/dialogs/${d.id}`, { archived: false });
-            toast("Диалог возвращён");
+            toast(t("toast.unarchived"));
             this.loadArchive();
             this.loadDialogs();
           } else {
-            const ok = await modalConfirm("Удалить диалог безвозвратно?");
+            const ok = await modalConfirm(t("confirm.delete_permanent"));
             if (!ok) return;
             await API.del(`/api/dialogs/${d.id}`);
             this.loadArchive();
@@ -211,7 +258,7 @@ const App = {
         this.renderSearch(q, r);
         this.showView("search");
       } catch (e) {
-        toast("Поиск: " + e.message);
+        toast(t("search.error", { err: e.message }));
       }
     }, 350);
   },
@@ -222,18 +269,18 @@ const App = {
     const mark = (s) => escapeHtml(s)
       .replace(/\[/g, "<b>").replace(/\]/g, "</b>");
     if (!r.dialogs.length && !r.messages.length) {
-      box.innerHTML = '<div class="msg-status">Ничего не найдено</div>';
+      box.innerHTML = '<div class="msg-status">' + escapeHtml(t("search.empty")) + "</div>";
       return;
     }
     if (r.dialogs.length) {
       const h = document.createElement("div");
       h.className = "msg-status";
-      h.textContent = "Диалоги";
+      h.textContent = t("search.dialogs");
       box.appendChild(h);
       for (const d of r.dialogs) {
         const item = document.createElement("div");
         item.className = "search-hit-item";
-        item.innerHTML = '<div class="s-title">' + escapeHtml(d.title || "Новый диалог") + "</div>";
+        item.innerHTML = '<div class="s-title">' + escapeHtml(d.title || t("new_chat")) + "</div>";
         item.addEventListener("click", () => Chat.open(d.id));
         box.appendChild(item);
       }
@@ -241,14 +288,14 @@ const App = {
     if (r.messages.length) {
       const h = document.createElement("div");
       h.className = "msg-status";
-      h.textContent = "Сообщения";
+      h.textContent = t("search.messages");
       box.appendChild(h);
       for (const m of r.messages) {
         const item = document.createElement("div");
         item.className = "search-hit-item";
         item.innerHTML =
           '<div class="s-title">' + escapeHtml(m.title || "") +
-          " · " + (m.role === "user" ? "ты" : "ассистент") +
+          " · " + (m.role === "user" ? t("role.you") : t("role.assistant")) +
           " · " + fmtDate(m.created_at) + "</div>" +
           '<div class="s-snip">' + mark(m.snip || "") + "</div>";
         item.addEventListener("click", () => Chat.open(m.dialog_id));
@@ -269,7 +316,7 @@ const App = {
     });
     this.$("btn-lock").addEventListener("click", () => Lock.show());
     this.$("btn-voice-call").addEventListener("click", () => {
-      toast("Голосовой вызов появится в одной из следующих версий");
+      toast(t("call.soon"));
     });
 
     document.querySelectorAll(".btn-back").forEach((b) => {
@@ -283,29 +330,29 @@ const App = {
     // Чат: шапка
     this.$("btn-rename").addEventListener("click", async () => {
       if (!Chat.currentId) return;
-      const title = await modalPrompt("Новое название диалога",
+      const title = await modalPrompt(t("rename_prompt"),
         this.$("chat-title").textContent);
       if (title === null) return;
       await API.patch(`/api/dialogs/${Chat.currentId}`, { title });
-      this.$("chat-title").textContent = title || "Новый диалог";
+      this.$("chat-title").textContent = title || t("new_chat");
       this.loadDialogs();
     });
     this.$("btn-archive").addEventListener("click", async () => {
       if (!Chat.currentId) return;
       const archived = Chat.dialog && Chat.dialog.archived;
       await API.patch(`/api/dialogs/${Chat.currentId}`, { archived: !archived });
-      toast(archived ? "Диалог извлечён из архива" : "Диалог убран в архив");
+      toast(archived ? t("toast.restored") : t("toast.archived"));
       Chat.newChat();
       this.loadDialogs();
     });
     this.$("btn-delete").addEventListener("click", async () => {
       if (!Chat.currentId) return;
       const d = this.dialogs.find((x) => x.id === Chat.currentId) || {};
-      const ok = await modalConfirm(
-        `Удалить диалог «${this.$("chat-title").textContent}»? Это необратимо.`);
+      const ok = await modalConfirm(t("confirm.delete_named", {
+        title: this.$("chat-title").textContent }));
       if (!ok) return;
       await API.del(`/api/dialogs/${Chat.currentId}`);
-      toast("Диалог удалён");
+      toast(t("toast.deleted"));
       Chat.newChat();
       this.loadDialogs();
     });
@@ -336,7 +383,7 @@ const App = {
       file.value = "";
       if (!f) return;
       if (f.size > 12 * 1024 * 1024) {
-        toast("Картинка больше 12 МБ");
+        toast(t("attach.too_big"));
         return;
       }
       const reader = new FileReader();
@@ -347,10 +394,10 @@ const App = {
           const dataUrl = await compressImage(reader.result);
           const r = await API.post("/api/upload", { data: dataUrl });
           input.value += (input.value ? "\n" : "") +
-            "![изображение](" + r.image_url + ")\n";
-          toast("Изображение прикреплено — попроси модель его отредактировать");
+            "![" + t("attach.alt") + "](" + r.image_url + ")\n";
+          toast(t("attach.ok"));
         } catch (e) {
-          toast("Не прикрепилось: " + e.message);
+          toast(t("attach.fail", { err: e.message }));
         }
       };
       reader.readAsDataURL(f);
@@ -371,6 +418,18 @@ const App = {
           App.applyTheme(r.value);
         }
       });
+    });
+
+    // Язык интерфейса: выбор применяется сразу (перезагрузка страницы)
+    this.$("set-lang").addEventListener("change", (e) => Lang.set(e.target.value));
+
+    // APK: экран подключения и смена адреса сервера
+    this.$("setup-connect").addEventListener("click", () => this.connectServer());
+    this.$("setup-url").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") this.connectServer();
+    });
+    this.$("btn-change-server").addEventListener("click", () => {
+      location.href = "https://localhost/?setup=1";
     });
 
     // Память: добавление
@@ -404,8 +463,7 @@ const Memory = {
     const box = document.getElementById("memory-list");
     box.innerHTML = "";
     if (!items.length) {
-      box.innerHTML = '<div class="msg-status">Фактов пока нет. Модель может ' +
-        "запоминать их сама — или добавь вручную.</div>";
+      box.innerHTML = '<div class="msg-status">' + escapeHtml(t("memory.empty")) + "</div>";
       return;
     }
     for (const m of items) {
@@ -418,9 +476,9 @@ const Memory = {
 
       const toggle = document.createElement("button");
       toggle.innerHTML = m.active
-        ? icon("eye", 14) + " в промпте"
-        : icon("eye-off", 14) + " выключен";
-      toggle.title = m.active ? "Отключить факт" : "Включить факт";
+        ? icon("eye", 14) + " " + escapeHtml(t("memory.in_prompt"))
+        : icon("eye-off", 14) + " " + escapeHtml(t("memory.disabled"));
+      toggle.title = m.active ? t("memory.disable") : t("memory.enable");
       toggle.addEventListener("click", async () => {
         await API.patch(`/api/memories/${m.id}`, { active: !m.active });
         this.load();
@@ -429,20 +487,20 @@ const Memory = {
 
       const edit = document.createElement("button");
       edit.innerHTML = icon("pencil", 14);
-      edit.title = "Редактировать";
+      edit.title = t("edit");
       edit.addEventListener("click", async () => {
-        const t = await modalPrompt("Текст факта", m.text);
-        if (t === null) return;
-        await API.patch(`/api/memories/${m.id}`, { text: t });
+        const factText = await modalPrompt(t("memory.edit_prompt"), m.text);
+        if (factText === null) return;
+        await API.patch(`/api/memories/${m.id}`, { text: factText });
         this.load();
       });
       item.appendChild(edit);
 
       const del = document.createElement("button");
       del.innerHTML = icon("trash", 14);
-      del.title = "Удалить";
+      del.title = t("delete");
       del.addEventListener("click", async () => {
-        const ok = await modalConfirm("Удалить факт?");
+        const ok = await modalConfirm(t("confirm.delete_fact"));
         if (!ok) return;
         await API.del(`/api/memories/${m.id}`);
         this.load();
@@ -489,11 +547,11 @@ function compressImage(dataUrl, maxSide, quality) {
 /* Страховка: любые необработанные ошибки/промисы показываем тостом,
    чтобы приложение не «умирало молча». */
 window.addEventListener("error", (e) => {
-  if (e && e.message) toast("Неожиданная ошибка: " + e.message);
+  if (e && e.message) toast(t("err.unexpected") + e.message);
 });
 window.addEventListener("unhandledrejection", (e) => {
   const m = e && e.reason && e.reason.message ? e.reason.message : e.reason;
-  if (m) toast("Ошибка: " + m);
+  if (m) toast(t("err.prefix") + m);
 });
 
 document.addEventListener("DOMContentLoaded", () => App.init());

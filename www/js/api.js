@@ -3,7 +3,7 @@
 
 const API = {
   async _req(method, path, body) {
-    const opts = { method, headers: {} };
+    const opts = { method, headers: { "X-Lang": Lang.cur } };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
@@ -12,7 +12,7 @@ const API = {
     try {
       r = await fetch(path, opts);
     } catch (e) {
-      throw new Error("Сервер недоступен: " + e.message);
+      throw new Error(t("err.server_unreachable") + e.message);
     }
     let data = null;
     try { data = await r.json(); } catch (e) { /* пустое тело */ }
@@ -101,5 +101,5 @@ function fmtDate(ts) {
   if (d.toDateString() !== now.toDateString()) {
     opts.day = "2-digit"; opts.month = "2-digit";
   }
-  return d.toLocaleString("ru-RU", opts);
+  return d.toLocaleString(Lang.locale(), opts);
 }

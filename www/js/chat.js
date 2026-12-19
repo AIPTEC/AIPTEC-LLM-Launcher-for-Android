@@ -13,9 +13,9 @@ const Chat = {
     this.currentId = null;
     this.dialog = null;
     App.showView("chat");
-    document.getElementById("chat-title").textContent = "Новый диалог";
+    document.getElementById("chat-title").textContent = t("new_chat");
     document.getElementById("messages").innerHTML =
-      '<div class="msg-status">Новый диалог. Напиши что-нибудь…</div>';
+      '<div class="msg-status">' + escapeHtml(t("chat.empty_new")) + "</div>";
     App.markActiveDialog(null);
     document.getElementById("input").focus();
   },
@@ -34,12 +34,12 @@ const Chat = {
     try {
       data = await API.get(`/api/dialogs/${this.currentId}/messages`);
     } catch (e) {
-      toast("Не удалось загрузить диалог: " + e.message);
+      toast(t("chat.load_fail", { err: e.message }));
       return;
     }
     this.dialog = data.dialog;
     document.getElementById("chat-title").textContent =
-      data.dialog.title || "Новый диалог";
+      data.dialog.title || t("new_chat");
     this.renderMessages(data.messages);
   },
 
@@ -49,7 +49,7 @@ const Chat = {
     const box = document.getElementById("messages");
     box.innerHTML = "";
     if (!messages.length) {
-      box.innerHTML = '<div class="msg-status">Сообщений пока нет. Напиши что-нибудь…</div>';
+      box.innerHTML = '<div class="msg-status">' + escapeHtml(t("chat.empty")) + "</div>";
       return;
     }
     let lastAssistantIdx = -1;
@@ -78,9 +78,9 @@ const Chat = {
       card.className = "msg-error";
       card.innerHTML =
         '<div class="err-text">' + icon("alert-triangle", 15) + " " +
-        escapeHtml(m.error_text || "Ошибка генерации") + "</div>";
+        escapeHtml(m.error_text || t("chat.gen_error")) + "</div>";
       const retry = document.createElement("button");
-      retry.textContent = "Повторить";
+      retry.textContent = t("retry");
       retry.addEventListener("click", () => this.regenerate());
       card.appendChild(retry);
       wrap.appendChild(card);
@@ -97,7 +97,7 @@ const Chat = {
     const meta = document.createElement("div");
     meta.className = "meta";
     let metaText = fmtDate(m.created_at);
-    if (m.status === "stopped") metaText += " · ответ остановлен";
+    if (m.status === "stopped") metaText += t("chat.stopped");
     meta.textContent = metaText;
     wrap.appendChild(meta);
 
@@ -105,30 +105,30 @@ const Chat = {
     actions.className = "msg-actions";
 
     const copyBtn = document.createElement("button");
-    copyBtn.innerHTML = icon("copy", 15) + " Копировать";
+    copyBtn.innerHTML = icon("copy", 15) + " " + escapeHtml(t("copy"));
     copyBtn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(m.content);
-        copyBtn.innerHTML = icon("check", 15) + " Скопировано";
-        setTimeout(() => { copyBtn.innerHTML = icon("copy", 15) + " Копировать"; }, 1200);
-      } catch (e) { toast("Не скопировалось"); }
+        copyBtn.innerHTML = icon("check", 15) + " " + escapeHtml(t("copied"));
+        setTimeout(() => { copyBtn.innerHTML = icon("copy", 15) + " " + escapeHtml(t("copy")); }, 1200);
+      } catch (e) { toast(t("copy.fail")); }
     });
     actions.appendChild(copyBtn);
 
     if (m.role === "assistant") {
       const speakBtn = document.createElement("button");
-      speakBtn.innerHTML = icon("volume", 15) + " Озвучить";
+      speakBtn.innerHTML = icon("volume", 15) + " " + escapeHtml(t("speak"));
       speakBtn.addEventListener("click", () => Voice.speak(m.content));
       actions.appendChild(speakBtn);
 
       if (isLastAssistant) {
         const againBtn = document.createElement("button");
-        againBtn.innerHTML = icon("refresh", 15) + " Повторить генерацию";
+        againBtn.innerHTML = icon("refresh", 15) + " " + escapeHtml(t("regenerate"));
         againBtn.addEventListener("click", () => this.regenerate());
         actions.appendChild(againBtn);
 
         const contBtn = document.createElement("button");
-        contBtn.innerHTML = icon("chevrons-right", 15) + " Продолжить ответ";
+        contBtn.innerHTML = icon("chevrons-right", 15) + " " + escapeHtml(t("continue_ans"));
         contBtn.addEventListener("click", () => this.continueLast());
         actions.appendChild(contBtn);
       }
@@ -147,20 +147,20 @@ const Chat = {
       return card;
     }
     if (!data.ok) {
-      card.innerHTML = icon("alert-triangle", 15) + " Инструмент «" + escapeHtml(data.tool) +
-        "» не сработал: " + escapeHtml(data.error || "неизвестная ошибка") +
-        "<br><span class='hint'>Модель увидит эту ошибку и сообщит о ней честно.</span>";
+      card.innerHTML = icon("alert-triangle", 15) + " " + escapeHtml(t("tool.failed", {
+        tool: data.tool, err: data.error || t("tool.unknown_error") })) +
+        "<br><span class='hint'>" + escapeHtml(t("tool.honest")) + "</span>";
       return card;
     }
     if (data.image_url) {
       card.innerHTML = icon("image", 15) + " " + escapeHtml(data.tool) +
         (data.prompt ? ": " + escapeHtml(data.prompt) : "") +
-      '<img src="' + escapeHtml(data.image_url) + '" alt="изображение инструмента">';
+      '<img src="' + escapeHtml(data.image_url) + '" alt="' + escapeHtml(t("tool.image_alt")) + '">';
       return card;
     }
     if (data.results) {
-      let html = icon("search", 15) + " Поиск «" + escapeHtml(data.query || "") + "\"";
-      if (!data.results.length) html += " — ничего не найдено";
+      let html = icon("search", 15) + " " + escapeHtml(t("tool.search_q", { q: data.query || "" }));
+      if (!data.results.length) html += escapeHtml(t("tool.no_results"));
       for (const r of data.results.slice(0, 5)) {
         html += '<div class="search-hit"><a href="' + escapeHtml(r.url) +
           '" target="_blank" rel="noopener noreferrer">' + escapeHtml(r.title || r.url) +
@@ -169,7 +169,7 @@ const Chat = {
       card.innerHTML = html;
       return card;
     }
-    card.textContent = "Инструмент «" + escapeHtml(data.tool) + "» выполнен";
+    card.textContent = t("tool.done", { tool: data.tool });
     return card;
   },
 
@@ -199,7 +199,7 @@ const Chat = {
       if (full !== null) await this.afterStream(full);
       App.loadDialogs();
     } catch (e) {
-      toast("Ошибка: " + e.message);
+      toast(t("err.prefix") + e.message);
     }
   },
 
@@ -245,7 +245,7 @@ const Chat = {
         wrap.insertBefore(reasoningBox, bubble);
       }
       reasoningBox.firstChild.innerHTML =
-        icon("zap", 14) + " Размышление — нажми, чтобы раскрыть";
+        icon("zap", 14) + " " + escapeHtml(t("reasoning.label"));
       reasoningEl.textContent = reasoningText;
     };
     const scheduleReasoning = () => {
@@ -257,11 +257,11 @@ const Chat = {
     // Таймер «Думаю… N секунд» до первого токена — видно, что не зависли
     let firstDelta = false;
     let statusSet = false;
-    statusEl.textContent = "Подключаюсь…";
+    statusEl.textContent = t("chat.connecting");
     const t0 = Date.now();
     const thinkTimer = setInterval(() => {
       if (firstDelta || statusSet) return;
-      statusEl.textContent = "Думаю… " + Math.round((Date.now() - t0) / 1000) + " с";
+      statusEl.textContent = t("chat.thinking", { sec: Math.round((Date.now() - t0) / 1000) });
     }, 1000);
 
     let raw = "";
@@ -286,7 +286,7 @@ const Chat = {
     try {
       const resp = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Lang": Lang.cur },
         body: JSON.stringify({ dialog_id: this.currentId, mode }),
         signal: this.controller.signal,
       });
@@ -355,7 +355,7 @@ const Chat = {
         await API.post("/api/memories", { text: f, source_dialog_id: this.currentId });
       } catch (e) { /* не критично */ }
     }
-    if (facts.length) toast("Запомнено фактов: " + facts.length);
+    if (facts.length) toast(t("facts.saved", { n: facts.length }));
 
     // Цикл инструментов (максимум 3 раунда)
     let rounds = 0;
@@ -396,7 +396,7 @@ const Chat = {
           { query: args.query || args._raw || "" });
         return { tool: name, ok: true, query: r.query, results: r.results };
       }
-      return { tool: name, ok: false, error: "Неизвестный инструмент: " + name };
+      return { tool: name, ok: false, error: t("tool.unknown", { name: name }) };
     } catch (e) {
       return { tool: name, ok: false, error: e.message };
     }
@@ -409,7 +409,7 @@ const Chat = {
       if (full !== null) await this.afterStream(full);
       App.loadDialogs();
     } catch (e) {
-      toast("Ошибка: " + e.message);
+      toast(t("err.prefix") + e.message);
     }
   },
 
@@ -420,7 +420,7 @@ const Chat = {
       if (full !== null) await this.afterStream(full);
       App.loadDialogs();
     } catch (e) {
-      toast("Ошибка: " + e.message);
+      toast(t("err.prefix") + e.message);
     }
   },
 
@@ -433,10 +433,10 @@ const Chat = {
     const send = document.getElementById("btn-send");
     if (b) {
       send.innerHTML = icon("stop", 18);
-      send.title = "Остановить генерацию";
+      send.title = t("stop_gen");
     } else {
       send.innerHTML = icon("arrow-up", 18);
-      send.title = "Отправить";
+      send.title = t("send");
     }
   },
 };

@@ -27,7 +27,7 @@ const Voice = {
     const input = document.getElementById("input");
     this._base = input.value.trim();
     this.rec = new SR();
-    this.rec.lang = "ru-RU";
+    this.rec.lang = Lang.locale();
     this.rec.interimResults = true;
     this.rec.continuous = true;
     this.rec.onresult = (e) => {
@@ -44,16 +44,16 @@ const Voice = {
     };
     this.rec.onend = () => this.setRecUi(false);
     this.rec.onerror = (e) => {
-      if (e.error === "not-allowed") toast("Нет доступа к микрофону");
+      if (e.error === "not-allowed") toast(t("mic.denied"));
       else if (e.error !== "aborted" && e.error !== "no-speech")
-        toast("Микрофон: " + e.error);
+        toast(t("mic.error", { err: e.error }));
       this.setRecUi(false);
     };
     try {
       this.rec.start();
       this.setRecUi(true);
     } catch (e) {
-      toast("Микрофон не запускается: " + e.message);
+      toast(t("mic.start_fail", { err: e.message }));
     }
   },
 
@@ -68,26 +68,26 @@ const Voice = {
     this.recording = on;
     const btn = document.getElementById("btn-mic");
     btn.classList.toggle("recording", on);
-    btn.title = on ? "Остановить запись" : "Голосовой ввод";
+    btn.title = on ? t("mic.stop") : t("mic");
   },
 
   /* Озвучить ответ модели */
   async speak(text) {
     // Чистим разметку для озвучки
     let t = Render.stripTags(text);
-    t = t.replace(/```[\s\S]*?```/g, " [блок кода] ");
+    t = t.replace(/```[\s\S]*?```/g, Lang.t("tts.code_block"));
     t = t.replace(/[#>*_`|]/g, " ").replace(/\s+/g, " ").trim().slice(0, 5000);
     if (!t) return;
 
     const engine = (Settings.data && Settings.data.tts.engine) || "api";
     if (engine === "local") {
       if (!("speechSynthesis" in window)) {
-        toast("Системный голос не поддерживается браузером");
+        toast(t("tts.unsupported"));
         return;
       }
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(t);
-      u.lang = "ru-RU";
+      u.lang = Lang.locale();
       u.rate = 1.05;
       window.speechSynthesis.speak(u);
       return;
@@ -95,7 +95,7 @@ const Voice = {
     try {
       const r = await fetch("/api/tts", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Lang": Lang.cur },
         body: JSON.stringify({ text: t }),
       });
       if (!r.ok) {
@@ -106,10 +106,10 @@ const Voice = {
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);
-      audio.play().catch((e) => toast("Аудио: " + e.message));
+      audio.play().catch((e) => toast(t("tts.audio", { err: e.message })));
       audio.onended = () => URL.revokeObjectURL(url);
     } catch (e) {
-      toast("Озвучка: " + e.message);
+      toast(t("tts.fail", { err: e.message }));
     }
   },
 };

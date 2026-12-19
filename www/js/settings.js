@@ -12,6 +12,10 @@ const Settings = {
     document.querySelectorAll('input[name="theme"]').forEach((r) => {
       r.checked = (r.value === (s.theme || "system"));
     });
+    let langSaved = "auto";
+    try { langSaved = localStorage.getItem("llm_lang") || "auto"; } catch (e) {}
+    const langSel = document.getElementById("set-lang");
+    if (langSel) langSel.value = langSaved;
     this.$("set-base-url").value = s.llm.base_url || "";
     this.$("set-api-key").value = s.llm.api_key || "";
     this.$("set-model").value = s.llm.model || "";
@@ -108,17 +112,17 @@ const Settings = {
       App.applyTheme(merged.theme);
       App.updateModelBadge();
       const el = this.$("settings-saved");
-      el.textContent = "✓ Сохранено";
+      el.textContent = t("settings.saved");
       el.className = "check-result ok";
       setTimeout(() => { el.textContent = ""; }, 2500);
     } catch (e) {
-      toast("Не сохранилось: " + e.message);
+      toast(t("settings.save_fail", { err: e.message }));
     }
   },
 
   async checkLlm() {
     const el = this.$("llm-check-result");
-    el.textContent = "Проверяю…";
+    el.textContent = t("settings.checking");
     el.className = "check-result";
     try {
       // сначала сохраняем, чтобы проверялись текущие поля
@@ -134,12 +138,13 @@ const Settings = {
 
   async checkTools() {
     const el = this.$("tools-check-result");
-    el.textContent = "Проверяю…";
+    el.textContent = t("settings.checking");
     el.className = "check-result";
     try {
       await API.post("/api/settings", this.collect());
       const r = await API.get("/api/tools/check");
-      const names = { image_gen: "Генерация", image_edit: "Редактирование", web_search: "Поиск" };
+      const names = { image_gen: t("tool.igen_short"),
+        image_edit: t("tool.iedit_short"), web_search: t("tool.search_short") };
       el.innerHTML = Object.entries(r).map(([k, v]) =>
         '<div class="check-line ' + (v.ok ? "ok" : "err") + '">' +
         (v.ok ? "✓ " : "✗ ") + names[k] + " — " + escapeHtml(v.detail) + "</div>"
@@ -156,11 +161,11 @@ const Settings = {
     const np = this.$("set-pin-new").value;
     const cf = this.$("set-pin-confirm").value;
     if (!/^\d{3,8}$/.test(np)) {
-      toast("ПИН-код: от 3 до 8 цифр");
+      toast(t("pin.range"));
       return;
     }
     if (np !== cf) {
-      toast("ПИН и подтверждение не совпадают");
+      toast(t("pin.mismatch"));
       return;
     }
     try {
@@ -168,10 +173,10 @@ const Settings = {
       if (r.ok) {
         App.state.has_pin = true;
         App.state.pin_len = np.length;
-        toast("ПИН-код сохранён");
+        toast(t("pin.saved"));
         this.load();
       } else {
-        toast(r.message || "Не получилось");
+        toast(r.message || t("pin.fail"));
       }
     } catch (e) {
       toast(e.message);
@@ -181,7 +186,7 @@ const Settings = {
   async removePin() {
     const cur = this.$("set-pin-current").value;
     if (!cur) {
-      toast("Введи текущий ПИН-код");
+      toast(t("pin.need_current"));
       return;
     }
     try {
@@ -189,10 +194,10 @@ const Settings = {
       if (r.ok) {
         App.state.has_pin = false;
         App.state.pin_len = null;
-        toast("ПИН-код удалён");
+        toast(t("pin.removed"));
         this.load();
       } else {
-        toast(r.message || "Не получилось");
+        toast(r.message || t("pin.fail"));
       }
     } catch (e) {
       toast(e.message);
