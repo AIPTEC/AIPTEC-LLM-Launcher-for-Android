@@ -142,6 +142,41 @@ Mock понимает слова-триггеры в сообщении: «те�
   для постоянных проверок запускать с логом в data/server.log и перепроверять
   curl-ом перед выдачей APK владельцу.
 
+## Итерация 6 (20.12.2026): автономный режим
+
+Решение владельца: «нахрена мне привязка к ПК?» — APK должен работать сам.
+Архитектура: тот же www/, но в нативном режиме весь /api/* обслуживается
+локально в WebView; браузерный режим (?local=1) эмулирует его для отладки.
+
+- `www/js/store.js` — IndexedDB-хранилище (БД aiptec-llm-launcher):
+  settings, dialogs, messages(+индекс dialog_id), memories. Схема повторяет
+  SQLite-сервер, поля те же — UI не отличает бэкенды.
+- `www/js/local.js` — клиентский бэкенд: роутер handle(method, path),
+  чат с NDJSON-стримом (тот же формат, что у сервера), суммаризация,
+  память, поиск по подстроке, инструменты (web_search/image_gen/memory),
+  ПИН, TTS-прокси. Словарь LTXT (ru/en) — аналог SERVER_TXT.
+- `www/js/backend.js` — подменяет window.fetch: /api/* → LocalAPI,
+  внешние URL → настоящий fetch (стриминг) с фолбэком на нативный
+  CapacitorHttp (nativePromise) при CORS-блоке или не-CORS эндпоинте.
+- HTTP-слой: нативный CapacitorHttp отвечает {data,status,headers} целиком
+  (arraybuffer→base64); тело POST пишется как есть, json → Content-Type
+  application/json. В APK авто-патч fetch мостом НЕ включали
+  (capacitor.config.json без plugins.CapacitorHttp) — иначе стриминг
+  буферизовался бы целиком.
+- Первый запуск APK без llm.base_url/model → сразу экран настроек
+  (app.js start()), тост setup.first_run.
+- Почта автора aiptec@proton.me: index.html + i18n about.email.
+
+Грабли итерации 6:
+- Раннер _ndjson получает upCtrl третьим аргументом — без этого была
+  ReferenceError: upCtrl is not defined (ловилось только в рантайме).
+- Для отладки ?local=1 моку (tools/mock_llm.py) понадобились CORS-заголовки:
+  страница на :8070 ходит на мок :8099 — cross-origin. В APK CORS не мешает.
+- allowMixedContent: true и usesCleartextTraffic уже были — http-эндпоинты
+  из локальной сети работают и через fetch, и через нативный транспорт.
+- CJK-примесь снова проскочила в комментарий (стримация→스트) — скан
+  www/js перед коммитом обязателен.
+
 ## Структура данных
 
 data/app.db: settings, dialogs(+summary, summary_upto), messages(+status
@@ -155,5 +190,5 @@ ok|error|stopped), memories, messages_fts(FTS5). Картинки: data/images/.
    с «Показать текст», голосовой ответ модели через API TTS).
 3. Бэклог в TODO.md (экспорт диалогов, профили endpoint'ов, шифрование,
    голосовой вызов).
-4. Идеи по APK: свой иконка-сплэш, offline-режим (кэш), push о смене IP
-   сервера, подпись release-ключом.
+4. Идеи по APK: свой иконка-сплэш, подписание release-ключом, экспорт
+   диалогов из IndexedDB, офлайн-кэш моделей.
