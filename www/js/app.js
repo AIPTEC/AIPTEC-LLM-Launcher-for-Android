@@ -52,14 +52,9 @@ const App = {
     await Promise.all([this.loadDialogs(), Settings.load().catch(() => {})]);
     this.showView("chat");
     this.updateModelBadge();
-    if (window.__STANDALONE__) {
-      // Первый запуск в автономном режиме: сразу просим настроить endpoint
-      const llm = (Settings.data && Settings.data.llm) || {};
-      if (!llm.base_url || !llm.model) {
-        this.showView("settings");
-        toast(t("setup.first_run"));
-      }
-    }
+    // Первый запуск: остаёмся на главном экране и показываем краткую
+    // инструкцию (пока пользователь её не скрыл галочкой).
+    if (!Settings.data || !Settings.data.hide_intro) this.showIntro();
   },
 
   /* ── APK: подключение к серверу на компьютере ── */
@@ -138,6 +133,25 @@ const App = {
     if (name === "memory") Memory.load();
     if (name === "archive") this.loadArchive();
     if (name === "chat" && Chat.currentId) Chat.reload();
+  },
+
+  /* ── Краткая инструкция (первый запуск / кнопка в меню) ── */
+
+  showIntro() {
+    const cb = this.$("intro-hide-cb");
+    if (cb) cb.checked = false;
+    this.$("intro-modal").classList.remove("hidden");
+  },
+
+  closeIntro() {
+    this.$("intro-modal").classList.add("hidden");
+    const cb = this.$("intro-hide-cb");
+    if (cb && cb.checked) {
+      // Галочка «больше не показывать» — сохраняем отдельно в настройки
+      API.post("/api/settings", { hide_intro: true }).then((m) => {
+        if (m && Settings.data) Settings.data.hide_intro = true;
+      }).catch(() => {});
+    }
   },
 
   /* ── Сайдбар: список диалогов ── */
@@ -338,6 +352,37 @@ const App = {
 
     this.$("btn-sidebar").addEventListener("click", () => {
       this.$("sidebar").classList.toggle("open");
+    });
+
+    // Мобильный сайдбар: тап вне сайдбара закрывает его, свайп влево — тоже.
+    const sidebarEl = this.$("sidebar");
+    let swX = null, swY = null;
+    sidebarEl.addEventListener("touchstart", (e) => {
+      if (!sidebarEl.classList.contains("open") || e.touches.length !== 1) return;
+      swX = e.touches[0].clientX;
+      swY = e.touches[0].clientY;
+    }, { passive: true });
+    sidebarEl.addEventListener("touchend", (e) => {
+      if (swX === null) return;
+      const dx = e.changedTouches[0].clientX - swX;
+      const dy = e.changedTouches[0].clientY - swY;
+      if (dx < -60 && Math.abs(dy) < 100) sidebarEl.classList.remove("open");
+      swX = swY = null;
+    }, { passive: true });
+    document.addEventListener("click", (e) => {
+      if (!sidebarEl.classList.contains("open")) return;
+      if (sidebarEl.contains(e.target)) return;
+      const tg = this.$("btn-sidebar");
+      if (tg && tg.contains(e.target)) return;
+      sidebarEl.classList.remove("open");
+    });
+
+    // Инструкция: кнопка в меню + первый запуск
+    this.$("btn-instructions").addEventListener("click", () => this.showIntro());
+    this.$("intro-close").addEventListener("click", () => this.closeIntro());
+    this.$("intro-setup").addEventListener("click", () => {
+      this.closeIntro();
+      this.showView("settings");
     });
 
     // Чат: шапка

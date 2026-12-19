@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Фирменный тёмно-синий: фон окна и системных панелей за WebView -->
+    <color name="app_bg">#0A1630</color>
+</resources>

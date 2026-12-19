@@ -16,6 +16,8 @@ const Settings = {
     try { langSaved = localStorage.getItem("llm_lang") || "auto"; } catch (e) {}
     const langSel = document.getElementById("set-lang");
     if (langSel) langSel.value = langSaved;
+    const showIntro = this.$("set-show-intro");
+    if (showIntro) showIntro.checked = !s.hide_intro;
     this.$("set-base-url").value = s.llm.base_url || "";
     this.$("set-api-key").value = s.llm.api_key || "";
     this.$("set-model").value = s.llm.model || "";
@@ -62,6 +64,7 @@ const Settings = {
   collect() {
     return {
       theme: document.querySelector('input[name="theme"]:checked')?.value || "system",
+      hide_intro: this.$("set-show-intro") ? !this.$("set-show-intro").checked : undefined,
       llm: {
         base_url: this.$("set-base-url").value.trim(),
         api_key: this.$("set-api-key").value.trim(),

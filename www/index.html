@@ -81,6 +81,7 @@
       <button id="btn-voice-call" data-i18n-title="nav.call_title" title="Голосовой вызов"><span data-icon="phone"></span> <span data-i18n="nav.call">Вызов</span></button>
       <button id="btn-lock" data-i18n-title="nav.lock_title" title="Заблокировать"><span data-icon="lock"></span></button>
       <div class="sidebar-sep"></div>
+      <button id="btn-instructions" data-i18n-title="nav.instructions" title="Инструкция"><span data-icon="help"></span> <span data-i18n="nav.instructions">Инструкция</span></button>
       <button data-view="about" data-i18n-title="nav.about" title="О приложении"><span data-icon="info"></span> <span data-i18n="nav.about">О приложении</span></button>
       <span class="app-version">1.0.0</span>
     </div>
@@ -126,6 +127,12 @@
             <option value="ru">Русский</option>
           </select>
           <p class="hint" data-i18n="settings.lang_hint">Язык берётся из настроек системы. Можно выбрать вручную — применится сразу.</p>
+        </fieldset>
+
+        <fieldset>
+          <legend data-i18n="settings.intro_legend">Инструкция</legend>
+          <label><input id="set-show-intro" type="checkbox"> <span data-i18n="settings.show_intro">Показывать краткую инструкцию при запуске</span></label>
+          <p class="hint" data-i18n="settings.intro_hint">Инструкция также открывается кнопкой «Инструкция» в меню.</p>
         </fieldset>
 
         <fieldset>
@@ -325,6 +332,24 @@
     <div class="btn-row">
       <button id="modal-cancel" class="btn-secondary" data-i18n="cancel">Отмена</button>
       <button id="modal-ok" class="btn-primary" data-i18n="ok">ОК</button>
+    </div>
+  </div>
+</div>
+
+<div id="intro-modal" class="hidden">
+  <div class="modal-box intro-box">
+    <h3 data-i18n="intro.title">Быстрая настройка</h3>
+    <ol class="intro-steps">
+      <li data-i18n="intro.step1">Открой «Настройки» — кнопка с полосками в меню слева.</li>
+      <li data-i18n="intro.step2">В поле «Адрес эндпоинта» укажи адрес своей LLM: любой OpenAI-совместимый API — Polza, свой сервер в сети или облако.</li>
+      <li data-i18n="intro.step3">Выбери модель (точное имя у провайдера) и API-ключ, если он нужен.</li>
+      <li data-i18n="intro.step4">Нажми «Сохранить» — и можно общаться.</li>
+    </ol>
+    <p class="intro-note" data-i18n="intro.note">Все диалоги и настройки хранятся только на этом устройстве. Интернет нужен лишь для связи с эндпоинтом.</p>
+    <label class="intro-hide"><input id="intro-hide-cb" type="checkbox"> <span data-i18n="intro.hide">Больше не показывать</span></label>
+    <div class="btn-row">
+      <button id="intro-close" class="btn-secondary" data-i18n="intro.close">Понятно</button>
+      <button id="intro-setup" class="btn-primary" data-i18n="intro.setup">Открыть настройки</button>
     </div>
   </div>
 </div>

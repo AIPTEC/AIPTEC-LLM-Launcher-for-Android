@@ -13,6 +13,13 @@
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <!-- Edge-to-edge (Android 15+, targetSdk 35): WebView отодвигается
+             настройкой adjustMarginsForEdgeToEdge, а за системными панелями
+             виден фон окна — красим его в фирменный тёмно-синий, чтобы не
+             было белых полос вокруг контента. -->
+        <item name="android:windowBackground">@color/app_bg</item>
+        <item name="android:statusBarColor">@color/app_bg</item>
+        <item name="android:navigationBarColor">@color/app_bg</item>
     </style>
 
 
