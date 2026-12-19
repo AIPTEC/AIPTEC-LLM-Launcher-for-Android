@@ -1,0 +1,17 @@
+{
+  "name": "llm-launcher",
+  "version": "1.0.0",
+  "description": "AIPTEC LLM Launcher — тонкий клиент к локальному серверу",
+  "private": true,
+  "scripts": {
+    "build:android": "cap sync android && cd android && gradlew.bat assembleDebug"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/core": "^7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^4.0.0",
+    "@capacitor/cli": "^7.6.11"
+  }
+}

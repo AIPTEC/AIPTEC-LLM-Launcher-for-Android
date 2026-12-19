@@ -1,4 +1,4 @@
-# HANDOFF — Мой LLM (llm-launcher)
+# HANDOFF — AIPTEC LLM Launcher (llm-launcher)
 
 ## Статус на 19.12.2026 (вечер, итерация 2)
 
@@ -41,11 +41,52 @@
   отвечают 200. Advice владельцу: сменить модель.
 - Версии: server_version LLMLauncher/1.0.0, /api/state version 1.0.0.
 
+## Итерация 4 (вечер 19.12): переименование, i18n, иконки, APK
+
+Владелец: «теперь мне это надо погонять на телефоне». Сделано:
+
+- Название: **AIPTEC LLM Launcher** (крупно AIPTEC, снизу мелким LLM Launcher —
+  `.logo-name` в CSS; title, strings.xml, capacitor.config.json, логи, README).
+- **i18n RU/EN**: `www/js/i18n.js` (объект I18N, `t(key, params)`, плейсхолдеры
+  `{err}`), автоопределение `navigator.language` (ru-* → русский, остальное →
+  английский), выбор в localStorage `llm_lang` (auto|ru|en) + селектор в
+  настройках. Серверные строки локализуются заголовком **X-Lang**: словарь
+  SERVER_TXT + `lang_of(headers)` + `ST(lang, key, **kw)` в app.py; нет заголовка
+  → русский (старые тесты не ломает). Клиент шлёт X-Lang во всех запросах,
+  включая SSE-поток /api/chat. Диктовка Web Speech — Lang.locale() (ru-RU/en-US).
+  Новый язык = новый объект в I18N + ветка в SERVER_TXT.
+- **Иконки** (ТЗ владельца: тёмно-синий фон, контурная пирамида без заливки,
+  синяя, слабое свечение, поверх AIPTEC слегка прозрачным шрифтом):
+  `tools/make_icons.py` (PIL) → www/favicon.ico (16+32+48), favicon-32.png,
+  apple-touch-icon.png, www/img/icon-192.png, icon-512.png; assets/icon-source.png
+  (1024, все слои) и assets/icon-foreground.png (адаптивная, safe-zone 66%).
+  Android-иконки: `npx capacitor-assets generate --android` (ожидает файл
+  `assets/icon-only.png` = копия icon-source).
+- **APK (фаза 7, тонкий клиент)**: Capacitor 7.6.11, appId pro.aiptec.llmlauncher.
+  Приложение НЕ хранит данные: при запуске в WebView инлайн-скрипт в <head>
+  index.html читает localStorage `llm_server_url` → редирект на
+  `http://IP:8070?native=1` (полное приложение отдаёт сервер на компьютере).
+  Нет URL → экран подключения (#setup-screen: проверка /api/state с таймаутом
+  8с, сохранение origin, редирект). Флаги ?setup=1/?native=1 отключают редирект.
+  В браузере (нет window.capacitor) блок пропускается.
+  Манифест: `android:usesCleartextTraffic="true"` (иначе Android 9+ режет
+  http:// к серверу). Сборка: `source /d/dev/env.sh && cd android && ./gradlew
+  assembleDebug` → `dist/AIPTEC-LLM-Launcher-1.0.0.apk` (~4.2 МБ).
+- Сервер теперь по умолчанию стартует с `--host 0.0.0.0` (run_server.bat) и
+  печатает LAN-адрес для телефона. Firewall: на этой машине сеть «Cudy TR3000»
+  = публичный профиль, есть разрешающее правило «python.exe, TCP, любой порт,
+  Вход» — телефон подключается без правок (проверено: сервер отвечает на
+  http://192.168.11.214:8070). Если у владельца другая машина — правило может
+  потребовать подтверждения брандмауэра или ручного `netsh advfirewall firewall
+  add rule`.
+
 ## Как запустить
 
 ```
-run_server.bat            → http://localhost:8070
+run_server.bat            → http://localhost:8070 (и адрес для телефона)
 ```
+
+Телефон: установить APK, в экране подключения ввести `http://IP-компьютера:8070`.
 
 Для быстрой проверки без реального LLM (mock-сервер):
 
@@ -96,10 +137,10 @@ ok|error|stopped), memories, messages_fts(FTS5). Картинки: data/images/.
 
 ## Следующие шаги
 
-1. Владелец щупает браузерную версию → правки UX/багов (ожидается фидбек).
+1. Владелец гоняет APK на телефоне → правки по практике (ожидается фидбек).
 2. Фаза 6.5: голосовые сообщения (MediaRecorder + Web Speech, аудио-пузыри
    с «Показать текст», голосовой ответ модели через API TTS).
-3. Фаза 7: Capacitor-обёртка → APK (стратегия сервера: пилот CapacitorHttp
-   vs перенос логики в JS — решение по итогам).
-4. Бэклог в TODO.md (экспорт диалогов, профили endpoint'ов, шифрование,
+3. Бэклог в TODO.md (экспорт диалогов, профили endpoint'ов, шифрование,
    голосовой вызов).
+4. Идеи по APK: свой иконка-сплэш, offline-режим (кэш), push о смене IP
+   сервера, подпись release-ключом.

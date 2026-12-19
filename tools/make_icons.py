@@ -94,6 +94,46 @@ def draw_icon(size):
     return img
 
 
+def draw_foreground(size):
+    """Адаптивная иконка Android: только пирамида + текст на прозрачном
+    фоне, весь контент внутри safe-zone (центральные ~66% квадрата)."""
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    s = size * 0.66          # safe-zone
+    off = (size - s) / 2
+
+    def pt(x, y):            # координаты внутри safe-zone
+        return (off + x * s, off + y * s)
+
+    apex = pt(0.5, 0.16)
+    left = pt(0.14, 0.82)
+    right = pt(0.86, 0.82)
+    w = max(2, int(s * 0.028))
+
+    glow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    gd2 = ImageDraw.Draw(glow)
+    gd2.line([apex, left, right, apex], fill=GLOW + (210,), width=w * 2)
+    glow = glow.filter(ImageFilter.GaussianBlur(s * 0.03))
+    img = Image.alpha_composite(img, glow)
+    d = ImageDraw.Draw(img)
+    d.line([apex, left, right, apex], fill=LINE + (255,), width=w, joint="curve")
+
+    fs = max(8, int(s * 0.155))
+    f = font(fs)
+    txt = "AIPTEC"
+    bbox = d.textbbox((0, 0), txt, font=f)
+    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+    pos = (size / 2 - tw / 2 - bbox[0], size * 0.52 - th / 2 - bbox[1])
+    sh = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sh)
+    sd.text((pos[0], pos[1] + size * 0.008), txt, font=f, fill=(0, 0, 0, 160))
+    sh = sh.filter(ImageFilter.GaussianBlur(size * 0.006))
+    img = Image.alpha_composite(img, sh)
+    d = ImageDraw.Draw(img)
+    d.text(pos, txt, font=f, fill=TEXT + (168,))
+    return img
+
+
 def save(path, img):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     img.save(path)
@@ -105,6 +145,8 @@ def main():
 
     # 1024 — источник для Android-иконки (@capacitor/assets)
     save(os.path.join(ROOT, "assets", "icon-source.png"), draw_icon(1024))
+    save(os.path.join(ROOT, "assets", "icon-foreground.png"),
+         draw_foreground(1024))
     save(os.path.join(www, "img", "icon-512.png"), draw_icon(512))
     save(os.path.join(www, "img", "icon-192.png"), draw_icon(192))
     save(os.path.join(www, "apple-touch-icon.png"), draw_icon(180))
