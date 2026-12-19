@@ -70,7 +70,7 @@ const App = {
   /* ── Виды ── */
 
   showView(name) {
-    ["chat", "settings", "memory", "archive", "search"].forEach((v) => {
+    ["chat", "settings", "memory", "archive", "search", "about"].forEach((v) => {
       this.$("view-" + v).classList.toggle("hidden", v !== name);
     });
     this.$("sidebar").classList.remove("open");

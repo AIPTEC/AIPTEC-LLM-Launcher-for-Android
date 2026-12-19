@@ -40,6 +40,9 @@
       <button data-view="memory" title="Память"><span data-icon="database"></span> Память</button>
       <button id="btn-voice-call" title="Голосовой вызов"><span data-icon="phone"></span> Вызов</button>
       <button id="btn-lock" title="Заблокировать"><span data-icon="lock"></span></button>
+      <div class="sidebar-sep"></div>
+      <button data-view="about" title="О приложении"><span data-icon="info"></span> О приложении</button>
+      <span class="app-version">1.0.0</span>
     </div>
   </aside>
 
@@ -229,6 +232,28 @@
       </header>
       <div class="view-body">
         <div id="archive-list" class="dialog-list-big"></div>
+      </div>
+    </section>
+
+    <!-- ── О приложении ── -->
+    <section id="view-about" class="hidden">
+      <header class="view-header">
+        <button class="btn-back" title="Назад"><span data-icon="chevron-left"></span></button>
+        <h2>О приложении</h2>
+      </header>
+      <div class="view-body about-body">
+        <div class="about-logo"><span data-icon="chat" data-icon-size="40"></span></div>
+        <h3 class="about-title">Мой LLM</h3>
+        <p class="about-version-inline">версия 1.0.0</p>
+        <p class="about-text">Локальный лаунчер ИИ моделей через API прямо с
+          мобильного устройства. Приложение полностью создал Qwen 4 35B A3B,
+          живущий у автора на его компьютере.</p>
+        <p class="about-text">Все данные — диалоги, настройки и ключи — хранятся
+          только на устройстве, в локальной базе. Без аккаунтов и облаков.</p>
+        <div class="about-links">
+          <a href="https://aiptec.pro" target="_blank" rel="noopener noreferrer">Сайт автора — aiptec.pro</a>
+          <a href="https://t.me/freshoflash" target="_blank" rel="noopener noreferrer">Телеграм-канал автора — @freshoflash</a>
+        </div>
       </div>
     </section>
 

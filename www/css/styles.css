@@ -458,3 +458,27 @@ fieldset label.tool-enabled {
 .check-line { font-size: 13px; margin: 2px 0; }
 .check-line.ok { color: var(--accent); }
 .check-line.err { color: var(--danger); }
+
+/* ═══════════ О приложении ═══════════ */
+
+.sidebar-sep {
+  width: 100%; height: 1px; background: var(--border);
+  margin: 6px 2px;
+}
+.app-version {
+  width: 100%; text-align: center;
+  font-size: 11px; color: var(--accent); margin-top: 2px;
+}
+.about-body { text-align: center; }
+.about-logo { color: var(--accent); margin: 18px 0 6px; }
+.about-title { margin: 0; font-size: 20px; }
+.about-version-inline { color: var(--accent); font-size: 12px; margin: 4px 0 16px; }
+.about-text {
+  max-width: 560px; margin: 0 auto 12px;
+  color: var(--fg-muted); line-height: 1.55;
+}
+.about-links {
+  display: flex; flex-direction: column; gap: 8px; margin-top: 18px;
+}
+.about-links a { color: var(--accent); text-decoration: none; }
+.about-links a:hover { text-decoration: underline; }

@@ -582,6 +582,9 @@ def handle_chat(handler, body):
         except Exception as e:
             text = "Ошибка запроса к LLM"
             detail = upstream_error_text(e)
+            if isinstance(e, urllib.error.HTTPError) and e.code >= 500:
+                detail += (" — провайдер модели временно недоступен; "
+                           "попробуй другую модель в настройках.")
             add_message(conn, dialog_id, "assistant", "", status="error",
                         error_text=detail)
             try:
@@ -986,7 +989,7 @@ def json_resp(handler, code, obj):
 
 
 class Handler(BaseHTTPRequestHandler):
-    server_version = "LLMLauncher/0.1"
+    server_version = "LLMLauncher/1.0.0"
 
     def log_message(self, fmt, *args):
         pass  # тишина в консоли
@@ -1060,7 +1063,7 @@ class Handler(BaseHTTPRequestHandler):
                 "pin_len": s.get("pin_len"),
                 "theme": s.get("theme", "system"),
                 "fts": HAS_FTS,
-                "version": "0.1",
+                "version": "1.0.0",
             })
 
         if path == "/api/settings":
@@ -1080,17 +1083,22 @@ class Handler(BaseHTTPRequestHandler):
             key = (s["llm"].get("api_key") or "").strip()
             if key:
                 headers["Authorization"] = auth_header(key)
-            # 1) пробуем /models
+            # 1) endpoint доступен?
             try:
                 req = urllib.request.Request(
                     base.rstrip("/") + "/models", headers=headers)
                 with urllib.request.urlopen(req, timeout=15) as r:
-                    if r.status == 200:
-                        return json_resp(self, 200,
-                                         {"ok": True, "detail": "endpoint доступен"})
-            except Exception:
-                pass
-            # 2) запасной вариант — минимальный completion-запрос
+                    if r.status != 200:
+                        return json_resp(self, 200, {
+                            "ok": False,
+                            "detail": "endpoint ответил HTTP %d" % r.status})
+            except Exception as e:
+                return json_resp(self, 200, {
+                    "ok": False,
+                    "detail": "endpoint недоступен: "
+                              + upstream_error_text(e)[:200]})
+            # 2) модель реально отвечает? Проверяем её же минимальным запросом —
+            # иначе получается «проверка зелёная, а чат не работает».
             try:
                 payload = {"model": model, "stream": False,
                            "messages": [{"role": "user", "content": "ping"}],
@@ -1100,10 +1108,16 @@ class Handler(BaseHTTPRequestHandler):
                     r.read()
                 return json_resp(self, 200, {
                     "ok": True,
-                    "detail": "endpoint доступен (проверено completion-запросом)"})
+                    "detail": "endpoint и модель «%s» доступны" % model})
             except Exception as e:
+                hint = ""
+                if isinstance(e, urllib.error.HTTPError) and e.code >= 500:
+                    hint = (" Провайдер сейчас эту модель не пропускает — "
+                            "попробуй другую в настройках.")
                 return json_resp(self, 200, {
-                    "ok": False, "detail": upstream_error_text(e)[:300]})
+                    "ok": False,
+                    "detail": ("endpoint доступен, но модель «%s» не отвечает: %s%s"
+                               % (model, upstream_error_text(e)[:220], hint))})
 
         if path == "/api/dialogs":
             archived = 1 if q.get("archived", ["0"])[0] == "1" else 0
