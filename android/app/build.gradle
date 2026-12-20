@@ -9,13 +9,14 @@ def hasReleaseSigning = System.getenv("KEYSTORE_FILE") || keystorePropsFile.exis
 
 android {
     namespace "pro.aiptec.llmlauncher"
+    buildFeatures { buildConfig true }
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
         applicationId "pro.aiptec.llmlauncher"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode Integer.parseInt(System.getenv("VERSION_CODE") ?: "2")
-        versionName (System.getenv("VERSION_NAME") ?: "1.0.0").replaceFirst("^v", "")
+        versionName((System.getenv("VERSION_NAME") ?: "1.0.0").replaceFirst("^v", ""))
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
