@@ -1464,6 +1464,193 @@ class DDGParser(HTMLParser):
             self._cur["snippet"] += data
 
 
+def _search_headers(lang):
+    return {
+        "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"),
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": ("en-US,en;q=0.9,ru;q=0.6" if lang == "en"
+                            else "ru-RU,ru;q=0.9,en;q=0.8"),
+    }
+
+
+def _unwrap_ddg_url(href):
+    try:
+        u = urllib.parse.urlparse(href)
+        host = (u.hostname or "").lower()
+        if host.endswith("duckduckgo.com"):
+            q = urllib.parse.parse_qs(u.query)
+            if q.get("uddg"):
+                return q["uddg"][0]
+    except Exception:
+        pass
+    return href
+
+
+def _search_ddg_html(query, lang):
+    url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
+    req = urllib.request.Request(url, headers=_search_headers(lang))
+    with urllib.request.urlopen(req, timeout=25) as r:
+        html = r.read().decode("utf-8", "replace")
+    if not html:
+        raise RuntimeError("пустой ответ")
+    p = DDGParser()
+    p.feed(html)
+    out = []
+    for x in p.results:
+        u = _unwrap_ddg_url("https:" + x["url"] if x["url"].startswith("//") else x["url"])
+        if not u.startswith("http"):
+            continue
+        out.append({"title": " ".join(x["title"].split()),
+                    "url": u, "snippet": " ".join(x["snippet"].split())})
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _unwrap_bing_url(href):
+    try:
+        u = urllib.parse.urlparse(href)
+        if (u.hostname or "").lower().endswith("bing.com"):
+            q = urllib.parse.parse_qs(u.query)
+            p = (q.get("u") or [""])[0]
+            if p.startswith("a1"):
+                import base64
+                b = p[2:].replace("-", "+").replace("_", "/")
+                b += "=" * ((4 - len(b) % 4) % 4)
+                return base64.b64decode(b).decode("utf-8", "replace")
+    except Exception:
+        pass
+    return href
+
+
+class BingParser(HTMLParser):
+    """li.b_algo → h2 a (ссылка/заголовок) + .b_caption p (сниппет)."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.results = []
+        self._li = False
+        self._li_depth = 0
+        self._h2 = False
+        self._a = False
+        self._sn_class_hit = 0
+        self._cur = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        cls = a.get("class", "")
+        if tag == "li" and "b_algo" in cls.split():
+            self._li = True
+            self._li_depth = 1
+            self._cur = {"title": "", "url": "", "snippet": ""}
+            return
+        if not self._li:
+            return
+        if tag == "li":
+            self._li_depth += 1
+        if tag == "h2":
+            self._h2 = True
+        elif tag == "a" and self._h2 and self._cur and not self._cur["url"]:
+            self._a = True
+            href = a.get("href", "")
+            self._cur["url"] = _unwrap_bing_url(href)
+        elif self._cur:
+            if tag == "p" and ("b_caption" in cls or self._sn_class_hit or "b_lineclamp" in cls):
+                self._sn_class_hit += 1
+            elif any(k in cls for k in ("b_lineclamp", "b_algoSlug")):
+                self._sn_class_hit += 1
+            elif tag == "p" and self._cur["url"] and not self._cur["snippet"]:
+                # запасной вариант — первый параграф после ссылки
+                self._sn_class_hit += 1
+
+    def handle_endtag(self, tag):
+        if not self._li:
+            return
+        if tag == "a":
+            self._a = False
+        elif tag == "h2":
+            self._h2 = False
+        elif tag == "p" and self._sn_class_hit:
+            self._sn_class_hit -= 1
+        elif tag == "li":
+            self._li_depth -= 1
+            if self._li_depth <= 0:
+                if self._cur and self._cur["url"].startswith("http"):
+                    self.results.append(self._cur)
+                self._cur = None
+                self._li = False
+
+    def handle_data(self, data):
+        if not self._li or self._cur is None:
+            return
+        if self._a:
+            self._cur["title"] += data
+        elif self._sn_class_hit:
+            self._cur["snippet"] += data
+
+
+def _search_bing_html(query, lang):
+    url = "https://www.bing.com/search?" + urllib.parse.urlencode({"q": query})
+    req = urllib.request.Request(url, headers=_search_headers(lang))
+    with urllib.request.urlopen(req, timeout=25) as r:
+        html = r.read().decode("utf-8", "replace")
+    p = BingParser()
+    p.feed(html)
+    out = []
+    for x in p.results:
+        out.append({"title": " ".join(x["title"].split()),
+                    "url": x["url"],
+                    "snippet": " ".join(x["snippet"].split())})
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _search_ddg_ia(query):
+    url = "https://api.duckduckgo.com/?" + urllib.parse.urlencode(
+        {"q": query, "format": "json", "no_html": "1", "skip_disambig": "1"})
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        d = json.load(r)
+    out = []
+    if d.get("AbstractText") and d.get("AbstractURL"):
+        out.append({"title": d.get("Heading") or query, "url": d["AbstractURL"],
+                    "snippet": d["AbstractText"]})
+    def walk(arr):
+        for it in arr or []:
+            if len(out) >= 6:
+                return
+            if it.get("FirstURL") and it.get("Text"):
+                out.append({"title": str(it["Text"]).split(" - ")[0][:120],
+                            "url": it["FirstURL"], "snippet": str(it["Text"])})
+            elif it.get("Topics"):
+                walk(it["Topics"])
+    walk(d.get("RelatedTopics"))
+    return out[:6]
+
+
+def _search_wiki(query, lang):
+    import re as _re
+    wl = "en" if lang == "en" else "ru"
+    url = f"https://{wl}.wikipedia.org/w/api.php?" + urllib.parse.urlencode({
+        "action": "query", "list": "search", "srsearch": query,
+        "format": "json", "srlimit": 5, "origin": "*"})
+    req = urllib.request.Request(url, headers={
+        "User-Agent": _search_headers(lang)["User-Agent"], "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        d = json.load(r)
+    out = []
+    for x in (d.get("query") or {}).get("search") or []:
+        out.append({
+            "title": x.get("title", ""),
+            "url": f"https://{wl}.wikipedia.org/wiki/"
+                   + urllib.parse.quote(str(x.get("title", "")).replace(" ", "_")),
+            "snippet": _re.sub(r"<[^>]+>", "", str(x.get("snippet", ""))).strip(),
+        })
+    return out
+
+
 def tool_web_search(handler, body, s):
     lang = lang_of(handler.headers)
     cfg = s["tools"]["web_search"]
@@ -1473,6 +1660,8 @@ def tool_web_search(handler, body, s):
     if not query:
         return json_resp(handler, 400, {"error": ST(lang, "empty_query")})
     provider = cfg.get("provider", "ddg")
+    results = []
+    tried = []
     try:
         if provider == "searxng":
             url = cfg["searxng_url"].rstrip("/") + "/search?" + urllib.parse.urlencode(
@@ -1480,7 +1669,10 @@ def tool_web_search(handler, body, s):
             with urllib.request.urlopen(url, timeout=30) as r:
                 obj = json.load(r)
             results = [{"title": x.get("title", ""), "url": x.get("url", ""),
-                        "snippet": x.get("content", "")} for x in obj.get("results", [])[:6]]
+                        "snippet": x.get("content", "")}
+                       for x in (obj.get("results") or [])[:6]]
+            if not results:
+                raise RuntimeError("пусто")
         elif provider == "brave":
             url = "https://api.search.brave.com/res/v1/web/search?" + urllib.parse.urlencode(
                 {"q": query, "count": 6})
@@ -1490,23 +1682,31 @@ def tool_web_search(handler, body, s):
                 obj = json.load(r)
             results = [{"title": x.get("title", ""), "url": x.get("url", ""),
                         "snippet": x.get("description", "")}
-                       for x in (obj.get("web", {}).get("results") or [])[:6]]
-        else:  # ddg html, без ключа
-            url = "https://html.duckduckgo.com/html/?" + urllib.parse.urlencode({"q": query})
-            req = urllib.request.Request(url, headers={
-                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                html = r.read().decode("utf-8", "replace")
-            p = DDGParser()
-            p.feed(html)
-            results = p.results[:6]
+                       for x in ((obj.get("web") or {}).get("results") or [])[:6]]
+            if not results:
+                raise RuntimeError("пусто")
+        else:
+            # Авто-режим без ключа: DDG → Bing → Instant Answer → Википедия.
+            for name, fn in (("duckduckgo", lambda: _search_ddg_html(query, lang)),
+                             ("bing", lambda: _search_bing_html(query, lang)),
+                             ("duckduckgo-instant", lambda: _search_ddg_ia(query)),
+                             ("wikipedia", lambda: _search_wiki(query, lang))):
+                try:
+                    res = fn()
+                    if res:
+                        results = res[:6]
+                        break
+                    tried.append(name + ": пусто")
+                except Exception as e:
+                    tried.append(name + ": " + upstream_error_text(e))
+            if not results:
+                raise RuntimeError("; ".join(tried))
         return json_resp(handler, 200, {"results": results, "query": query})
     except Exception as e:
-        return json_resp(handler, 502,
-                         {"error": ST(lang, "search_failed", provider=provider)
-                                  + (upstream_error_text(e)
-                                     if isinstance(e, urllib.error.HTTPError)
-                                     else str(e))})
+        detail = (upstream_error_text(e) if isinstance(e, urllib.error.HTTPError)
+                  else str(e))
+        return json_resp(502, {"error": ST(lang, "search_failed", provider=provider)
+                               + detail})
 
 
 def tool_check(handler, s):

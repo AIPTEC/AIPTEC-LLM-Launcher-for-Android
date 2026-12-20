@@ -1989,10 +1989,22 @@ const LocalAPI = {
 
   /* ── Поиск в интернете ── */
 
+  _searchHeaders(lang) {
+    return {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+      "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "Accept-Language": lang === "en" ? "en-US,en;q=0.9,ru;q=0.6" : "ru-RU,ru;q=0.9,en;q=0.8",
+    };
+  },
+
+  _textOf(el) {
+    return String((el && el.textContent) || "").replace(/\s+/g, " ").trim();
+  },
+
   _parseDdg(html) {
     const out = [];
     try {
-      const doc = new DOMParser().parseFromString(html, "text/html");
+      const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
       const links = doc.querySelectorAll("a.result__a");
       for (const a of links) {
         let url = a.getAttribute("href") || "";
@@ -2002,17 +2014,121 @@ const LocalAPI = {
           const uddg = u.searchParams.get("uddg");
           if (uddg) url = uddg;
         } catch (e) {}
+        if (!/^https?:/i.test(url)) continue;
         let snippet = "";
         const body = a.closest(".result__body") || a.parentElement;
         if (body) {
-          const sn = body.querySelector("a.result__snippet, .result__snippet");
-          if (sn) snippet = (sn.textContent || "").trim();
+          const sn = body.querySelector(".result__snippet");
+          if (sn) snippet = this._textOf(sn);
         }
-        out.push({ title: (a.textContent || "").trim(), url, snippet });
+        out.push({ title: this._textOf(a), url, snippet });
         if (out.length >= 10) break;
       }
     } catch (e) {}
     return out;
+  },
+
+  _unwrapBing(href) {
+    let u = String(href || "");
+    try {
+      const x = new URL(u, "https://www.bing.com");
+      if (/(^|\.)bing\.com$/i.test(x.hostname)) {
+        const p = x.searchParams.get("u");
+        if (p && p.slice(0, 2) === "a1") {
+          const b64 = p.slice(2).replace(/-/g, "+").replace(/_/g, "/");
+          return decodeURIComponent(escape(atob(b64 + "===".slice((b64.length + 3) % 4))));
+        }
+      }
+    } catch (e) {}
+    return u;
+  },
+
+  _parseBing(html) {
+    const out = [];
+    try {
+      const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
+      for (const li of doc.querySelectorAll("li.b_algo")) {
+        const a = li.querySelector("h2 a");
+        if (!a) continue;
+        const url = this._unwrapBing(a.getAttribute("href") || "");
+        if (!/^https?:/i.test(url)) continue;
+        const sn = li.querySelector(".b_caption p, .b_lineclamp2, .b_lineclamp3, .b_lineclamp4, .b_algoSlug");
+        out.push({ title: this._textOf(a), url, snippet: this._textOf(sn) });
+        if (out.length >= 6) break;
+      }
+    } catch (e) {}
+    return out;
+  },
+
+  async _searchDdgHtml(query, lang) {
+    const url = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(query);
+    const r = await Http.request(url, {
+      headers: this._searchHeaders(lang), timeoutMs: 25000,
+    });
+    if (!(r.status >= 200 && r.status < 300))
+      throw new Error(httpErrText(r.status, r.data));
+    const html = typeof r.data === "string" ? r.data : "";
+    if (!html) throw new Error("пустой ответ");
+    return this._parseDdg(html);
+  },
+
+  async _searchBingHtml(query, lang) {
+    const url = "https://www.bing.com/search?q=" + encodeURIComponent(query);
+    const r = await Http.request(url, {
+      headers: this._searchHeaders(lang), timeoutMs: 25000,
+    });
+    if (!(r.status >= 200 && r.status < 300))
+      throw new Error(httpErrText(r.status, r.data));
+    return this._parseBing(typeof r.data === "string" ? r.data : "");
+  },
+
+  async _searchDdgIA(query) {
+    const url = "https://api.duckduckgo.com/?" + new URLSearchParams({
+      q: query, format: "json", no_html: "1", skip_disambig: "1",
+    });
+    const r = await Http.request(url, {
+      headers: { "Accept": "application/json" }, timeoutMs: 20000,
+    });
+    if (!(r.status >= 200 && r.status < 300))
+      throw new Error(httpErrText(r.status, r.data));
+    let d = r.data || {};
+    if (typeof d === "string") { try { d = JSON.parse(d); } catch (e) { d = {}; } }
+    const out = [];
+    if (d.AbstractText && d.AbstractURL)
+      out.push({ title: d.Heading || query, url: d.AbstractURL, snippet: d.AbstractText });
+    const walk = (arr) => {
+      for (const it of arr || []) {
+        if (it.FirstURL && it.Text)
+          out.push({ title: String(it.Text).split(" - ")[0].slice(0, 120),
+                     url: it.FirstURL, snippet: String(it.Text) });
+        else if (it.Topics) walk(it.Topics);
+        if (out.length >= 6) return;
+      }
+    };
+    walk(d.RelatedTopics);
+    return out.slice(0, 6);
+  },
+
+  async _searchWiki(query, lang) {
+    const wl = lang === "en" ? "en" : "ru";
+    const url = "https://" + wl + ".wikipedia.org/w/api.php?" + new URLSearchParams({
+      action: "query", list: "search", srsearch: query,
+      format: "json", srlimit: "5", origin: "*",
+    });
+    const r = await Http.request(url, {
+      headers: { "User-Agent": this._searchHeaders(lang)["User-Agent"],
+                 "Accept": "application/json" },
+      timeoutMs: 20000,
+    });
+    if (!(r.status >= 200 && r.status < 300))
+      throw new Error(httpErrText(r.status, r.data));
+    const arr = ((r.data || {}).query || {}).search || [];
+    return arr.map((x) => ({
+      title: x.title,
+      url: "https://" + wl + ".wikipedia.org/wiki/"
+        + encodeURIComponent(String(x.title || "").replace(/ /g, "_")),
+      snippet: String(x.snippet || "").replace(/<[^>]+>/g, "").trim(),
+    }));
   },
 
   async rWebSearch(ctx) {
@@ -2024,8 +2140,9 @@ const LocalAPI = {
     const query = String(ctx.body.query || "").trim();
     if (!query) return this._json(400, { error: LT(lang, "empty_query") });
     const provider = cfg.provider || "ddg";
+    let results = [];
+    const tried = [];
     try {
-      let results = [];
       if (provider === "searxng") {
         const url = String(cfg.searxng_url || "").replace(/\/+$/, "")
           + "/search?" + new URLSearchParams({ q: query, format: "json" });
@@ -2034,6 +2151,7 @@ const LocalAPI = {
           throw new Error(httpErrText(r.status, r.data));
         results = ((r.data || {}).results || []).slice(0, 6)
           .map((x) => ({ title: x.title || "", url: x.url || "", snippet: x.content || "" }));
+        if (!results.length) throw new Error("пусто");
       } else if (provider === "brave") {
         const url = "https://api.search.brave.com/res/v1/web/search?"
           + new URLSearchParams({ q: query, count: "6" });
@@ -2045,21 +2163,33 @@ const LocalAPI = {
           throw new Error(httpErrText(r.status, r.data));
         results = (((r.data || {}).web || {}).results || []).slice(0, 6)
           .map((x) => ({ title: x.title || "", url: x.url || "", snippet: x.description || "" }));
+        if (!results.length) throw new Error("пусто");
       } else {
-        // ddg html, без ключа
-        const url = "https://html.duckduckgo.com/html/?q=" + encodeURIComponent(query);
-        const r = await Http.request(url, {
-          headers: { "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36" },
-          timeoutMs: 30000,
-        });
-        if (!(r.status >= 200 && r.status < 400))
-          throw new Error(httpErrText(r.status, r.data));
-        results = this._parseDdg(typeof r.data === "string" ? r.data : "").slice(0, 6);
+        // Авто-режим без ключа: DDG → Bing → Instant Answer → Википедия.
+        // DuckDuckGo отдаёт пустой 202, если заголовки не как у браузера,
+        // поэтому шлём полный UA и Accept-Language, а пустоту добираем дальше.
+        const chain = [
+          ["duckduckgo", () => this._searchDdgHtml(query, lang)],
+          ["bing", () => this._searchBingHtml(query, lang)],
+          ["duckduckgo-instant", () => this._searchDdgIA(query)],
+          ["wikipedia", () => this._searchWiki(query, lang)],
+        ];
+        for (const pair of chain) {
+          try {
+            const res = await pair[1]();
+            if (res && res.length) { results = res.slice(0, 6); break; }
+            tried.push(pair[0] + ": пусто");
+          } catch (e) {
+            tried.push(pair[0] + ": " + String((e && e.message) || e));
+          }
+        }
+        if (!results.length)
+          throw new Error(tried.join("; "));
       }
       return { results, query };
     } catch (e) {
       return this._json(502, {
-        error: LT(lang, "search_failed", { provider }) + String(e.message || e),
+        error: LT(lang, "search_failed", { provider }) + String((e && e.message) || e),
       });
     }
   },

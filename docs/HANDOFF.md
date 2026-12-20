@@ -441,6 +441,30 @@ Mock понимает слова-триггеры в сообщении: «те�
   audio/mpeg 810 байт; STT multipart → «привет из stt») — JS и Python;
   тесты 10/10; APK пересобран; в APK новые voice.js/rStt/RECORD_AUDIO.
 
+## Итерация 14 (20.12.2026): web-search авто-цепочка, подпись релиза
+
+- **Поиск.** DDG html с коротким UA отдаёт `202` и пустое тело; с браузерными
+  заголовками (Chrome UA + Accept-Language) — 200 и нормальные результаты
+  (проверено curl'ом и сохранёнными HTML: _parseDdg → 10 результатов,
+  _parseBing → 6). В Python-urllib DDG всё равно получает 202-заглушку,
+  поэтому в авто-режиме цепочка: DDG html → Bing html (li.b_algo, h2 a,
+  `.b_caption p`/`b_lineclamp`, разворот `/ck/a?u=a1…` base64url) → DDG Instant
+  Answer API → Википедия API (`origin=*`). Первый непустой шаг выигрывает;
+  если пусто у всех — 502 с перечнем причин (модель понимает, что поиск
+  реально не дал данных). Провайдер `searxng`/`brave` работают как раньше.
+  В настройках пункт ddg подписан «Авто без ключа: DuckDuckGo → Bing → Википедия».
+  Проверено: `/api/tools/web_search` на сервере → 6 результатов (Bing-ветка);
+  JS-парсеры DDG и Bing на реальных HTML → 10 и 6 результатов.
+- **Подпись релиза.** Ключ `keys/aiptec-llm-launcher.jks` (PKCS12, alias
+  `aiptec`, пароль в `keys/KEYSTORE_INFO.txt`, всё в .gitignore). build.gradle
+  берёт подпись из env (`KEYSTORE_FILE`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`,
+  `KEY_PASSWORD`) или `android/keystore.properties`; versionCode/Name из
+  `VERSION_CODE`/`VERSION_NAME`. GitHub Secrets загружены (KEYSTORE_BASE64,
+  KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD), workflow собирает
+  `assembleRelease`, если секрет есть, иначе debug. SHA-256 сертификата:
+  `5ad4082f5c46e3b2cf3dc6cc6ce315ea2646116d5141bb376f226d9c47253acd`.
+  Старый debug-релиз v1.0.0 удалён и перетегирован на подписанную сборку.
+
 ## Структура данных
 
 data/app.db: settings, dialogs(+summary, summary_upto), messages(+status
