@@ -494,6 +494,42 @@ Mock понимает слова-триггеры в сообщении: «те�
   → 502 с текстом «Model 'google/nope-tts' not found». JS и Python — одинаково.
   Тесты 10/10; APK подписанный, релиз v1.0.1.
 
+## Итерация 16 (20.12.2026): TTS — гибкость под любых провайдеров + разбор 503
+
+- **Разбор 503 у google/gemini-3.8-flash-lite-tts:** запрос верный —
+  `POST /api/v1/audio/speech` с `{model, input, voice:"alloy"}` (так в
+  quickstart Polza для этой модели; голос обязателен — без него Polza отвечает
+  400 «Поле voice должно быть строкой»). 503 «Провайдер модели временно
+  недоступен» приходит от Polza/апстрима модели, т.е. это не ошибка формата.
+  Раньше перебор продолжал долбить медиа-эндпоинт тем же голосом и без него —
+  отсюда выросшая задержка.
+- **rTts / handle_tts:**
+  - `_speechUrls`/`_speech_urls`: база `/v1` → `/audio/speech`; база `/api` →
+    `/v1/audio/speech` и `/audio/speech`; база без версии → `/v1/audio/speech`,
+    `/api/v1/audio/speech`, `/audio/speech`. 404/405 → следующий кандидат.
+  - `_ttsVoiceCandidates`/`_tts_voice_candidates`: голос пользователя →
+    дефолт семейства (alloy; ElevenLabs Rachel; MiniMax Wise_Woman; Deepgram
+    aura-asteria-en) → пустой.
+  - 503 (и 429/502/504): один повтор через 1.8 с; если снова 503 — модель в
+    `down`, её оставшиеся голоса и media-ветка пропускаются. Общий бюджет
+    45 с. 503-ошибки декодируются целиком и получают подсказку `tts_503`.
+  - `_ttsModelCandidates`: без префикса добавляет google/ (gemini|veo|lyria),
+    openai/ (tts|gpt|whisper|dall), elevenlabs/.
+- **GET /api/tts/models** (JS `rTtsModels`, Python `handle_tts_models`):
+  запрашивает `/models` по тем же правилам версий, фильтрует TTS-модели,
+  сортирует flash-lite → tts-1 → flash/turbo/mini → остальные, минус hd/
+  eleven-v4/multilingual. Возвращает `{models, total, endpoint}` или
+  `{models:[], error}`.
+- **Настройки → Озвучка:** кнопка «Найти TTS-модели провайдера»
+  (`btn-tts-models` → `Settings.checkTtsModels`), datalist `#tts-models-list`,
+  результат `#tts-models-result`; пустое поле модели заполняется первой
+  (дешёвой) моделью. Голос по умолчанию теперь пустой (авто), а не alloy.
+- **Проверки:** `scratch/tts_sim.py`: gemini-lite + alloy → 503; 503-сценарий
+  отдаёт 502 за ~1.8 с с русской подсказкой и полным текстом Polza; короткое
+  имя gemini-3.8-flash-tts + пустой голос → 200 (alloy); база без /v1 → 200;
+  media-only → 200; `/api/tts/models` → 4 из 7. UI-кнопка/далист проверены в
+  браузере. Тесты 10/10. Подписанный APK, релиз v1.0.2.
+
 ## Структура данных
 
 data/app.db: settings, dialogs(+summary, summary_upto), messages(+status

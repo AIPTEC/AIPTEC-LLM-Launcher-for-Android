@@ -585,6 +585,8 @@ const App = {
     this.$("btn-save-settings").addEventListener("click", () => Settings.save());
     this.$("btn-check-llm").addEventListener("click", () => Settings.checkLlm());
     this.$("btn-check-tools").addEventListener("click", () => Settings.checkTools());
+    const btnTts = this.$("btn-tts-models");
+    if (btnTts) btnTts.addEventListener("click", () => Settings.checkTtsModels());
     this.$("set-search-provider").addEventListener("change",
       () => Settings.updateProviderFields());
     Settings.initPinPad();

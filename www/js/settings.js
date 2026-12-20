@@ -50,7 +50,7 @@ const Settings = {
 
     this.$("set-tts-engine").value = s.tts.engine || "api";
     this.$("set-tts-model").value = s.tts.model || "tts-1";
-    this.$("set-tts-voice").value = s.tts.voice || "alloy";
+    this.$("set-tts-voice").value = s.tts.voice || "";
     this.$("set-tts-base").value = s.tts.base_url || "";
     this.$("set-tts-key").value = s.tts.api_key || "";
     const stt = s.stt || {};
@@ -157,6 +157,33 @@ const Settings = {
       const r = await API.get("/api/llm/check");
       el.textContent = r.ok ? "✓ " + r.detail : "✗ " + r.detail;
       el.className = "check-result " + (r.ok ? "ok" : "err");
+    } catch (e) {
+      el.textContent = "✗ " + e.message;
+      el.className = "check-result err";
+    }
+  },
+
+  /* Спрашиваем у провайдера /models и подставляем TTS-модели подсказками */
+  async checkTtsModels() {
+    const el = this.$("tts-models-result");
+    const dl = this.$("tts-models-list");
+    el.textContent = t("settings.checking");
+    el.className = "check-result";
+    try {
+      await API.post("/api/settings", this.collect());
+      const r = await API.get("/api/tts/models");
+      if (r.models && r.models.length) {
+        dl.innerHTML = r.models.map((m) => '<option value="' + escapeHtml(m) + '"></option>').join("");
+        el.textContent = "✓ " + t("settings.tts_found", { n: r.models.length, all: r.total || r.models.length })
+          + " " + r.models.slice(0, 8).join(", ") + (r.models.length > 8 ? "…" : "");
+        el.className = "check-result ok";
+        const cur = this.$("set-tts-model").value.trim();
+        if (!cur || cur === "tts-1") this.$("set-tts-model").value = r.models[0];
+      } else {
+        dl.innerHTML = "";
+        el.textContent = "✗ " + (r.error ? t("settings.tts_probe_fail", { err: r.error }) : t("settings.tts_not_found"));
+        el.className = "check-result err";
+      }
     } catch (e) {
       el.textContent = "✗ " + e.message;
       el.className = "check-result err";

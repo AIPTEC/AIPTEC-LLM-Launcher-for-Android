@@ -286,11 +286,14 @@
                   <option value="local" data-i18n="tts.local">Локальный (голоса системы)</option>
                 </select>
               </label>
-              <label><span data-i18n="settings.tts_model">Модель TTS</span> <input id="set-tts-model" type="text" placeholder="tts-1"></label>
-              <label><span data-i18n="settings.tts_voice">Голос</span> <input id="set-tts-voice" type="text" placeholder="alloy"></label>
+              <label><span data-i18n="settings.tts_model">Модель TTS</span> <input id="set-tts-model" type="text" placeholder="tts-1" list="tts-models-list" autocomplete="off"></label>
+              <datalist id="tts-models-list"></datalist>
+              <button id="btn-tts-models" class="btn-secondary" type="button" data-i18n="settings.tts_find">Найти TTS-модели провайдера</button>
+              <div id="tts-models-result" class="check-result"></div>
+              <label><span data-i18n="settings.tts_voice">Голос</span> <input id="set-tts-voice" type="text" data-i18n-ph="settings.tts_voice_ph" placeholder="авто"></label>
               <label><span data-i18n="settings.endpoint_short">Endpoint</span> <input id="set-tts-base" type="text" data-i18n-ph="settings.inherit" placeholder="наследуется от LLM"></label>
               <label><span data-i18n="settings.key_short">Ключ</span> <input id="set-tts-key" type="password" autocomplete="off"></label>
-              <p class="hint" data-i18n="settings.tts_hint">Пустой голос — провайдер выберет сам. Пустые endpoint и ключ наследуются от LLM.</p>
+              <p class="hint" data-i18n="settings.tts_hint">Пустой голос — впишется дефолт семейства (alloy для OpenAI/Gemini, Rachel для ElevenLabs). Пустые endpoint и ключ наследуются от LLM. Кнопка выше запрашивает /models у провайдера и подставляет список TTS-моделей.</p>
             </fieldset>
             <fieldset>
               <legend data-i18n="settings.stt_legend">Голосовой ввод (STT)</legend>

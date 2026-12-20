@@ -76,6 +76,7 @@ const LTXT = {
     search_failed: "поиск не сработал ({provider}): ",
     tts_no_endpoint: "TTS: не указан endpoint",
     tts_empty: "TTS: пустой ответ",
+    tts_503: "Провайдер TTS-модели временно недоступен (503) — попробуйте позже или выберите другую модель (кнопка «Найти TTS-модели провайдера» в настройках). Детали:",
     stt_no_endpoint: "STT: не указан endpoint",
     stt_no_model: "STT: не указана модель в настройках",
     stt_empty: "STT: пустой результат",
@@ -156,6 +157,7 @@ const LTXT = {
     search_failed: "search failed ({provider}): ",
     tts_no_endpoint: "TTS: no endpoint set",
     tts_empty: "TTS: empty response",
+    tts_503: "TTS model provider is temporarily unavailable (503) — try again later or choose another model (use Find provider TTS models in settings). Details:",
     stt_no_endpoint: "STT: no endpoint set",
     stt_no_model: "STT: no model set in settings",
     stt_empty: "STT: empty result",
@@ -431,6 +433,7 @@ const LocalAPI = {
       if (path === "/api/memories") return [this.rMemoriesList, []];
       if (path === "/api/search") return [this.rSearch, []];
       if (path === "/api/tools/check") return [this.rToolsCheck, []];
+      if (path === "/api/tts/models") return [this.rTtsModels, []];
       if ((m = path.match(/^\/api\/dialogs\/(\d+)\/messages$/)))
         return [this.rDialogMessages, [m[1]]];
     } else if (method === "POST") {
@@ -2343,13 +2346,103 @@ const LocalAPI = {
     return { error: LT(lang, "tts_empty") };
   },
 
-  /* TTS с автоопределением формата:
-       1) POST {base}/audio/speech — JSON (base64 audio / задача pending) или
-          бинарный ответ; при 4xx с упоминанием voice повторяем без голоса,
-          при ошибке модели пробуем имя модели с префиксом (google/…);
-       2) POST {v1}/media с {model, input:{text}} → опрос статуса → аудио;
-       3) POST {base}/chat/completions с audio-модальностью не нужен —
-          отдаём понятную ошибку со всеми попытками. */
+  /* Кандидаты URL для /audio/speech: база может быть с /v1, с /api,
+     без версии (тогда сперва /v1, потом /api/v1, потом как есть). */
+  _speechUrls(base) {
+    const b = String(base || "").replace(/\/+$/, "");
+    const urls = [];
+    const add = (u) => { if (u && urls.indexOf(u) < 0) urls.push(u); };
+    if (/\/v\d+$/i.test(b)) {
+      add(b + "/audio/speech");
+    } else if (/\/api$/i.test(b)) {
+      add(b + "/v1/audio/speech");
+      add(b + "/audio/speech");
+    } else {
+      add(b + "/v1/audio/speech");
+      add(b + "/api/v1/audio/speech");
+      add(b + "/audio/speech");
+    }
+    return urls;
+  },
+
+  /* Голоса: голос пользователя → дефолт семейства → без голоса (если провайдер
+     позволяет). OpenAI-семейство: alloy, ElevenLabs: Rachel, Gemini: alloy
+     (Polza сам приводит голос к дефолту семейства), остальные — alloy. */
+  _ttsVoiceCandidates(userVoice, model) {
+    const m = String(model || "").toLowerCase();
+    let fam = "alloy";
+    if (/eleven/i.test(m)) fam = "Rachel";
+    else if (/minimax|speech-2/i.test(m)) fam = "Wise_Woman";
+    else if (/deepgram|aura/i.test(m)) fam = "aura-asteria-en";
+    const out = [];
+    const uv = String(userVoice || "").trim();
+    for (const v of [uv, fam, ""]) if (out.indexOf(v) < 0) out.push(v);
+    return out;
+  },
+
+  /* Список TTS-моделей провайдера: GET {base}/models → фильтр по имени.
+     Помогает выбрать модель у любого OpenAI-совместимого провайдера. */
+  async rTtsModels(ctx) {
+    const lang = ctx.lang;
+    const s = await this.getSettings();
+    const base = String((s.tts.base_url || s.llm.base_url) || "").trim();
+    if (!base) return this._json(400, { error: LT(lang, "tts_no_endpoint") });
+    const key = String((s.tts.api_key || s.llm.api_key) || "").trim();
+    const headers = {};
+    if (key) headers["Authorization"] = AUTH_PREFIX + key;
+    const b = base.replace(/\/+$/, "");
+    const urls = [];
+    if (/\/v\d+$/i.test(b)) urls.push(b + "/models", b.replace(/\/v\d+$/i, "") + "/models");
+    else if (/\/api$/i.test(b)) urls.push(b + "/v1/models", b + "/models");
+    else urls.push(b + "/v1/models", b + "/api/v1/models", b + "/models");
+    const isTts = (id) => /(tts|text-to-speech|speech|voice|audio|eleven|minimax|aura|mai-voice|kokoro)/i.test(id)
+      && !/(whisper|transcrib|stt|realtime|image|embed|rerank|moderation|video)/i.test(id);
+    let lastErr = "";
+    let total = 0;
+    for (const url of Array.from(new Set(urls))) {
+      let r;
+      try { r = await Http.request(url, { headers, timeoutMs: 15000 }); }
+      catch (e) { lastErr = netErrText(e); continue; }
+      if (!(r.status >= 200 && r.status < 300)) {
+        lastErr = this._providerErr(r.data, r.status);
+        continue;
+      }
+      const d = r.data || {};
+      const arr = Array.isArray(d) ? d
+        : Array.isArray(d.data) ? d.data
+        : Array.isArray(d.models) ? d.models : [];
+      const ids = [];
+      for (const it of arr) {
+        const id = typeof it === "string" ? it : (it && (it.id || it.name || it.model)) || "";
+        if (id) ids.push(String(id));
+      }
+      total = ids.length;
+      const score = (id) => {
+        let s = 0;
+        if (/flash-lite/i.test(id)) s += 5;
+        if (/(^|\/)tts-1($|-)/i.test(id)) s += 4;
+        if (/turbo|mini|flash/i.test(id)) s += 3;
+        if (/hd|eleven-v4|multilingual|speech-2\.8-hd/i.test(id)) s -= 2;
+        return s;
+      };
+      const tts = Array.from(new Set(ids.filter(isTts)))
+        .sort((a, b) => score(b) - score(a) || a.localeCompare(b));
+      if (tts.length) return { models: tts, total, endpoint: url };
+      lastErr = lastErr || "в списке моделей нет TTS (" + total + ")";
+    }
+    return { models: [], total, error: lastErr || LT(lang, "tts_empty") };
+  },
+
+  /* TTS с автоопределением эндпоинта, модели, голоса и формата ответа:
+       1) /audio/speech по кандидатам URL (база с/без /v1) × модели (с авто-
+          префиксом google/… для gemini, openai/… для tts/gpt/whisper,
+          elevenlabs/…) × голоса (заданный → дефолт семейства → без голоса);
+          503/429/502 — одна короткая повторная попытка, затем модель считается
+          недоступной и её media-вариант пропускается (не тормозим UI);
+          ответ: бинарное аудио, JSON {audio}, {b64_json}, url, data-URL,
+          pending-id → опрос статуса;
+       2) Media API {v1}/media {model,input:{text,voice}} → опрос → аудио;
+       3) если всё упало — 502 с реальными текстами ошибок и подсказкой. */
   async rTts(ctx) {
     const lang = ctx.lang;
     const s = await this.getSettings();
@@ -2359,117 +2452,130 @@ const LocalAPI = {
     const headers = { "Content-Type": "application/json" };
     if (key) headers["Authorization"] = AUTH_PREFIX + key;
     const text = ctx.body.text || "";
-    const polza = this._isPolza(base);
     const v1 = this._apiV1(base);
-    const voices = [];
-    const sVoice = String(s.tts.voice || "").trim();
-    if (sVoice) voices.push(sVoice);
-    voices.push("");
-    const models = this._ttsModelCandidates(String(s.tts.model || "tts-1").trim(), polza);
-    const errors = [];
+    const models = this._ttsModelCandidates(String(s.tts.model || "tts-1").trim());
+    const speechUrls = this._speechUrls(base);
     const cfg = { api_key: key, base_url: base };
+    const errors = [];
+    const down = new Set();
+    const deadline = Date.now() + 45000;
+    const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 
-    const post = async (url, payload) => {
+    const postRaw = async (url, payload) => {
       try {
-        const r = await Http.request(url, {
+        return await Http.request(url, {
           method: "POST", headers,
           body: JSON.stringify(payload),
           responseType: "arraybuffer",
-          timeoutMs: 120000,
+          timeoutMs: 25000,
         });
-        return r;
       } catch (e) {
         return { error: netErrText(e) };
       }
     };
 
-    // 1) Dedicated /audio/speech: перебор модель × голос
-    const speechUrl = base.replace(/\/+$/, "") + "/audio/speech";
-    for (const model of models) {
-      for (const voice of voices) {
-        const payload = { model, input: text };
-        if (voice) payload.voice = voice;
-        const r = await post(speechUrl, payload);
-        if (r.error !== undefined) {
-          errors.push("audio/speech: " + r.error);
-          continue;
-        }
-        if (!(r.status >= 200 && r.status < 300)) {
-          const body = this._decodeJsonBody(r);
-          const errText = this._providerErr(body, r.status);
-          errors.push("audio/speech[" + model + (voice ? "/" + voice : "") + "]: " + errText);
-          const low = errText.toLowerCase();
-          // ошибка голоса — пробуем без голоса (важно проверять раньше
-          // «model»: в тексте «Voice … not supported for this model» есть model)
-          if (voice && /voice/.test(low)) continue;
-          // ошибка модели — остальные голоса для этой модели не помогут
-          if (/model|not found|unknown|invalid/.test(low)) break;
-          continue;
-        }
-        let a = this._audioFromResponse(r, lang);
-        if (a.pendingId) {
-          const p = await this._pollAudio(cfg, base, a.pendingId, lang);
-          if (p.error) { errors.push("audio/speech poll: " + p.error); a = { error: p.error }; }
-          else {
-            a = await this._audioFromAny(
+    /* Одна попытка POST: при 503/502/429/504 повторяем один раз чуть позже */
+    const post = async (url, payload) => {
+      let r = await postRaw(url, payload);
+      if (r.error === undefined && [429, 502, 503, 504].includes(r.status)
+          && Date.now() + 3500 < deadline) {
+        await sleep(1800);
+        r = await postRaw(url, payload);
+      }
+      return r;
+    };
+
+    for (const speechUrl of speechUrls) {
+      let endpointDead = false;
+      for (const model of models) {
+        if (down.has(model) || Date.now() > deadline) continue;
+        for (const voice of this._ttsVoiceCandidates(s.tts.voice, model)) {
+          if (Date.now() > deadline) break;
+          const payload = { model, input: text };
+          if (voice) payload.voice = voice;
+          const label = "audio/speech[" + model + (voice ? "/" + voice : "") + "]";
+          const r = await post(speechUrl, payload);
+          if (r.error !== undefined) { errors.push(label + ": " + r.error); continue; }
+          if (!(r.status >= 200 && r.status < 300)) {
+            const errText = this._providerErr(this._decodeJsonBody(r), r.status);
+            errors.push(label + ": " + errText);
+            const low = errText.toLowerCase();
+            if (r.status === 404 || r.status === 405) {
+              // эндпоинта нет на этом URL — пробуем следующий кандидат
+              endpointDead = true; break;
+            }
+            if (r.status === 503) { down.add(model); break; }
+            if (voice && /voice|голос/.test(low)) continue; // пробуем другой голос
+            if (/model|not found|unknown|invalid|модел/.test(low)) break; // другая модель
+            continue;
+          }
+          let a = this._audioFromResponse(r, lang);
+          if (a.pendingId) {
+            const p = await this._pollAudio(cfg, base, a.pendingId, lang);
+            if (p.error) { errors.push(label + " poll: " + p.error); a = { error: p.error }; }
+            else a = await this._audioFromAny(
               { b64_json: p.b64, url: p.url, contentType: p.mime }, lang);
           }
+          if (a.error) { errors.push(label + ": " + a.error); continue; }
+          return new Response(a.buf, {
+            status: 200, headers: { "Content-Type": a.ct || "audio/mpeg" },
+          });
         }
-        if (a.error) { errors.push("audio/speech: " + a.error); continue; }
-        return new Response(a.buf, {
-          status: 200, headers: { "Content-Type": a.ct || "audio/mpeg" },
-        });
+        if (endpointDead) break;
       }
+      if (!endpointDead) break; // рабочий эндпоинт найден — дальше не ищем
     }
 
-    // 2) Media API: задача → опрос → аудио
+    // Media API: только для моделей, которые не отвалились с 503
     for (const model of models) {
-      for (const voice of voices) {
+      if (down.has(model) || Date.now() > deadline) continue;
+      for (const voice of this._ttsVoiceCandidates(s.tts.voice, model)) {
+        if (Date.now() > deadline) break;
         const input = { text };
         if (voice) input.voice = voice;
+        const label = "media[" + model + (voice ? "/" + voice : "") + "]";
         let r;
         try {
           r = await Http.request(v1 + "/media", {
             method: "POST", headers,
             body: JSON.stringify({ model, input }),
-            timeoutMs: 120000,
+            timeoutMs: 25000,
           });
-        } catch (e) { errors.push("media: " + netErrText(e)); continue; }
+        } catch (e) { errors.push(label + ": " + netErrText(e)); continue; }
         if (!(r.status >= 200 && r.status < 300)) {
           const errText = this._providerErr(r.data, r.status);
-          errors.push("media[" + model + (voice ? "/" + voice : "") + "]: " + errText);
+          errors.push(label + ": " + errText);
           const low = errText.toLowerCase();
-          if (voice && /voice/.test(low)) continue;
-          if (/model|not found|unknown|invalid/.test(low)) break;
+          if (voice && /voice|голос/.test(low)) continue;
+          if (/model|not found|unknown|invalid|модел/.test(low)) break;
           continue;
         }
         const d = r.data || {};
         const st = String(d.status || "").toLowerCase();
         let audioData = null;
         if (st === "completed" || st === "succeeded" || st === "success"
-            || (typeof d.audio === "string" || typeof d.b64_json === "string"
-                || typeof d.url === "string")) {
+            || typeof d.audio === "string" || typeof d.b64_json === "string"
+            || typeof d.url === "string") {
           audioData = d;
         } else if (d.id) {
           const p = await this._pollAudio(cfg, base, d.id, lang);
-          if (p.error) { errors.push("media poll: " + p.error); continue; }
+          if (p.error) { errors.push(label + " poll: " + p.error); continue; }
           audioData = { b64_json: p.b64, url: p.url, contentType: p.mime };
         }
         if (!audioData) continue;
         const a = await this._audioFromAny(audioData, lang);
-        if (a.error) { errors.push("media: " + a.error); continue; }
+        if (a.error) { errors.push(label + ": " + a.error); continue; }
         return new Response(a.buf, {
           status: 200, headers: { "Content-Type": a.ct || "audio/mpeg" },
         });
       }
     }
 
-    return this._json(502, {
-      error: "TTS: " + (errors.slice(0, 4).join(" | ") || LT(lang, "tts_empty")),
-    });
+    let msg = errors.slice(0, 4).join(" | ") || LT(lang, "tts_empty");
+    if (errors.length && errors.every((e) => /HTTP 503|недоступен|unavailable/i.test(e)))
+      msg = LT(lang, "tts_503") + " " + msg;
+    return this._json(502, { error: "TTS: " + msg });
   },
-
-  /* ── STT: аудио (data-URL) → /audio/transcriptions → текст ── */
 
   async rStt(ctx) {
     const lang = ctx.lang;
