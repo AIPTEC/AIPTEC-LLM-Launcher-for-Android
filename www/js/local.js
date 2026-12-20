@@ -65,6 +65,8 @@ const LTXT = {
     image_gen_off: "Инструмент image_gen недоступен",
     image_dl_failed: "не удалось скачать картинку: {err}",
     image_gen_empty: "image_gen вернул пустой результат",
+    image_timeout: "генерация не завершилась за отведённое время",
+    image_gen_failed: "генерация не удалась: {err}",
     image_edit_off: "Инструмент image_edit недоступен",
     no_image_to_edit: "Нет изображения для редактирования — "
       + "прикрепи картинку к сообщению",
@@ -137,6 +139,8 @@ const LTXT = {
     image_gen_off: "The image_gen tool is unavailable",
     image_dl_failed: "failed to download the image: {err}",
     image_gen_empty: "image_gen returned an empty result",
+    image_timeout: "generation did not finish in time",
+    image_gen_failed: "generation failed: {err}",
     image_edit_off: "The image_edit tool is unavailable",
     no_image_to_edit: "No image to edit — attach a picture to a message "
       + "first",
@@ -1639,24 +1643,291 @@ const LocalAPI = {
     return new Error(LT(lang, emptyKey));
   },
 
+  /* ── Картинки: генерация и правка с автоопределением API ──
+     Провайдеры отдают картинки по-разному:
+       • OpenAI-совместимый POST {base}/images/generations → {data:[{url|b64_json}]};
+       • Polza.ai: {base}/images/generations (v1) — устаревший контроллер,
+         отдаёт только {requestId}; рабочие пути — {v2}/images/generations
+         (синхронно, при таймауте pending-id) и Media API {v1}/media
+         (задача → GET {v1}/media/{id}); правка — Media API с
+         input.images[{type:"base64",data}] или /images/edits;
+       • чат-модели с генерацией картинок (OpenRouter-подобные):
+         POST {base}/chat/completions с modalities:["image","text"],
+         картинка в message.images[] или частях content.
+     Стратегии перебираются по очереди, ответ разбирается универсальным
+     экстрактором (data-URL, b64_json, url, inlineData, markdown и т.п.). */
+
+  _apiV1(base) {
+    base = String(base || "").replace(/\/+$/, "");
+    if (/\/v2$/.test(base)) return base.replace(/\/v2$/, "/v1");
+    return base;
+  },
+
+  _apiV2(base) {
+    base = String(base || "").replace(/\/+$/, "");
+    if (/\/v2$/.test(base)) return base;
+    if (/\/v1$/.test(base)) return base.replace(/\/v1$/, "/v2");
+    return null;
+  },
+
+  _isPolza(base) {
+    return /polza\.ai/i.test(String(base || ""));
+  },
+
+  _imgFromObj(obj, depth) {
+    depth = depth || 0;
+    if (obj === null || obj === undefined || depth > 8) return null;
+    if (typeof obj === "string") {
+      const s = obj.trim();
+      if (/^data:image\//i.test(s)) return { data: s };
+      const md = s.match(/!\[[^\]]*\]\(\s*(https?:\/\/[^)\s]+)\s*\)/);
+      if (md) return { url: md[1] };
+      const bare = s.match(/https?:\/\/[^\s)"']+\.(?:png|jpe?g|webp|gif|avif)(?:\?[^\s)"']*)?/i);
+      if (bare) return { url: bare[0] };
+      return null;
+    }
+    if (Array.isArray(obj)) {
+      for (const it of obj) {
+        const r = this._imgFromObj(it, depth + 1);
+        if (r) return r;
+      }
+      return null;
+    }
+    if (typeof obj !== "object") return null;
+    if (typeof obj.b64_json === "string" && obj.b64_json)
+      return { b64: obj.b64_json };
+    const inl = obj.inlineData || obj.inline_data;
+    if (inl && typeof inl.data === "string" && inl.data)
+      return { b64: inl.data, mime: inl.mimeType || inl.mime_type };
+    if (obj.source && obj.source.type === "base64" && obj.source.data)
+      return { b64: obj.source.data, mime: obj.source.media_type };
+    if (obj.image_url) {
+      const u = typeof obj.image_url === "string" ? obj.image_url : obj.image_url.url;
+      if (u) {
+        const r = this._imgFromObj(u, depth + 1);
+        if (r) return r;
+      }
+    }
+    if (typeof obj.url === "string" && obj.url) {
+      const u = obj.url.trim();
+      if (/^data:image\//i.test(u)) return { data: u };
+      if (/^https?:\/\//i.test(u)) return { url: u };
+    }
+    if (typeof obj.image === "string" && obj.image) {
+      const r = this._imgFromObj(obj.image, depth + 1);
+      if (r) return r;
+    }
+    for (const k of ["data", "images", "image", "choices", "message", "content",
+      "output", "result", "results", "messages", "candidates", "parts", "response"]) {
+      if (obj[k] !== undefined) {
+        const r = this._imgFromObj(obj[k], depth + 1);
+        if (r) return r;
+      }
+    }
+    for (const k in obj) {
+      const v = obj[k];
+      if (typeof v === "string" && /^data:image\//i.test(v)) return { data: v };
+    }
+    return null;
+  },
+
+  async _resolveFound(found, lang, emptyKey) {
+    if (!found) return new Error(LT(lang, emptyKey));
+    if (found.data) return found.data;
+    if (found.b64) {
+      const b = String(found.b64).trim();
+      if (/^data:image\//i.test(b)) return b;
+      const mime = found.mime
+        || (b.indexOf("iVBOR") === 0 ? "image/png"
+          : b.indexOf("UklGR") === 0 ? "image/webp"
+          : b.indexOf("R0lGOD") === 0 ? "image/gif" : "image/jpeg");
+      return "data:" + mime + ";base64," + b;
+    }
+    if (found.url) {
+      const u = String(found.url);
+      if (/^data:image\//i.test(u)) return u;
+      try {
+        const r = await Http.request(u, { responseType: "arraybuffer", timeoutMs: 120000 });
+        if (!(r.status >= 200 && r.status < 300))
+          throw new Error(httpErrText(r.status, r.data));
+        const ct = String(hdr(r.headers, "content-type") || "image/png").split(";")[0];
+        return "data:" + ct + ";base64," + r.data;
+      } catch (e) {
+        return new Error(LT(lang, "image_dl_failed", { err: String(e.message || e) }));
+      }
+    }
+    return new Error(LT(lang, emptyKey));
+  },
+
+  async _httpJson(cfg, method, url, payload, timeoutMs) {
+    const headers = { "Content-Type": "application/json" };
+    const key = String((cfg || {}).api_key || "").trim();
+    if (key) headers["Authorization"] = AUTH_PREFIX + key;
+    const opts = { method, headers, timeoutMs: timeoutMs || 120000 };
+    if (payload !== null && payload !== undefined && method !== "GET")
+      opts.body = JSON.stringify(payload);
+    return await Http.request(url, opts);
+  },
+
+  async _mediaPoll(cfg, base, id, lang) {
+    const url = this._apiV1(base) + "/media/" + encodeURIComponent(id);
+    const deadline = Date.now() + 240000;
+    let wait = 1500;
+    for (;;) {
+      await new Promise((res) => setTimeout(res, wait));
+      if (Date.now() > deadline) return { error: LT(lang, "image_timeout") };
+      let r;
+      try { r = await this._httpJson(cfg, "GET", url, null, 30000); }
+      catch (e) { return { error: netErrText(e) }; }
+      if (!(r.status >= 200 && r.status < 300))
+        return { error: httpErrText(r.status, r.data) };
+      const d = r.data || {};
+      const st = String(d.status || "").toLowerCase();
+      if (st === "failed" || st === "cancelled") {
+        const msg = (d.error && d.error.message) || d.message || st;
+        return { error: LT(lang, "image_gen_failed", { err: msg }) };
+      }
+      if (st === "completed" || st === "succeeded" || st === "success") {
+        const f = this._imgFromObj(d, 0);
+        if (f) return { found: f };
+        return { error: LT(lang, "image_gen_empty") };
+      }
+      wait = Math.min(4000, wait + 500);
+    }
+  },
+
+  async _finishResult(cfg, base, data, lang, emptyKey) {
+    const d = data || {};
+    const found = this._imgFromObj(d, 0);
+    if (found) return { found };
+    const st = String(d.status || "").toLowerCase();
+    const id = d.id || d.requestId || d.task_id;
+    if (id && ["", "pending", "queued", "processing", "in_progress", "running"].indexOf(st) >= 0)
+      return await this._mediaPoll(cfg, base, id, lang);
+    return { error: LT(lang, emptyKey) };
+  },
+
+  async _tryJsonAttempt(cfg, base, url, payload, lang, emptyKey, timeoutMs) {
+    let r;
+    try { r = await this._httpJson(cfg, "POST", url, payload, timeoutMs || 300000); }
+    catch (e) { return { error: netErrText(e) }; }
+    if (!(r.status >= 200 && r.status < 300))
+      return { error: httpErrText(r.status, r.data) };
+    return await this._finishResult(cfg, base, r.data, lang, emptyKey);
+  },
+
+  async _generateImage(cfg, kind, prompt, imageUrl, size, lang) {
+    const base = String(cfg.base_url || "").replace(/\/+$/, "");
+    const v1 = this._apiV1(base);
+    const v2 = this._apiV2(base);
+    const polza = this._isPolza(base);
+    const emptyKey = kind === "edit" ? "image_edit_empty" : "image_gen_empty";
+    const errors = [];
+
+    const runStep = async (name, fn) => {
+      let res;
+      try { res = await fn(); }
+      catch (e) { res = { error: String((e && e.message) || e) }; }
+      if (res && res.found) {
+        const url = await this._resolveFound(res.found, lang, emptyKey);
+        if (url instanceof Error) return { error: url.message };
+        return { image_url: url };
+      }
+      errors.push(name + ": " + String((res && res.error) || "empty"));
+      return null;
+    };
+
+    const steps = [];
+    if (kind === "gen") {
+      const genPayload = { model: cfg.model, prompt, n: 1 };
+      if (size) genPayload.size = size;
+      const imagesV2 = () => this._tryJsonAttempt(cfg, base, v2 + "/images/generations",
+        genPayload, lang, emptyKey);
+      const media = () => this._tryJsonAttempt(cfg, base, v1 + "/media",
+        { model: cfg.model, input: { prompt } }, lang, emptyKey);
+      const chatImage = () => this._tryJsonAttempt(cfg, base, base + "/chat/completions",
+        { model: cfg.model, modalities: ["image", "text"],
+          messages: [{ role: "user", content: prompt }] }, lang, emptyKey);
+      const imagesV1 = () => this._tryJsonAttempt(cfg, base, base + "/images/generations",
+        genPayload, lang, emptyKey);
+      if (polza && v2) {
+        // у Polza v1/images/generations — устаревший контроллер (без картинки)
+        steps.push(["images-v2", imagesV2]);
+        steps.push(["media", media]);
+        steps.push(["chat-image", chatImage]);
+        steps.push(["images-v1", imagesV1]);
+      } else {
+        steps.push(["images", imagesV1]);
+        steps.push(["images-v2", imagesV2]); // null v2 → пропускаем ниже
+        steps.push(["media", media]);
+        steps.push(["chat-image", chatImage]);
+      }
+    } else {
+      const media = () => this._tryJsonAttempt(cfg, base, v1 + "/media",
+        { model: cfg.model,
+          input: { prompt, images: [{ type: "base64", data: imageUrl }] } },
+        lang, emptyKey);
+      const chatImage = () => this._tryJsonAttempt(cfg, base, base + "/chat/completions",
+        { model: cfg.model, modalities: ["image", "text"],
+          messages: [{ role: "user", content: [
+            { type: "text", text: prompt },
+            { type: "image_url", image_url: { url: imageUrl } },
+          ] }] }, lang, emptyKey);
+      const edits = async () => {
+        let blob;
+        try { blob = await (await fetch(imageUrl)).blob(); }
+        catch (e) { return { error: netErrText(e) }; }
+        const fd = new FormData();
+        fd.append("model", cfg.model);
+        fd.append("prompt", prompt);
+        fd.append("image", blob, "image");
+        const headers = {};
+        const key = String(cfg.api_key || "").trim();
+        if (key) headers["Authorization"] = AUTH_PREFIX + key;
+        let resp;
+        try {
+          resp = await fetch(base + "/images/edits", { method: "POST", headers, body: fd });
+        } catch (e) { return { error: netErrText(e) }; }
+        if (!resp.ok) {
+          let detail;
+          try { detail = httpErrText(resp.status, await resp.json()); }
+          catch (e) { detail = "HTTP " + resp.status; }
+          return { error: detail };
+        }
+        let data = null;
+        try { data = await resp.json(); } catch (e) {}
+        return await this._finishResult(cfg, base, data, lang, emptyKey);
+      };
+      if (polza) {
+        steps.push(["media", media]);
+        steps.push(["chat-image", chatImage]);
+        steps.push(["images-edits", edits]);
+      } else {
+        steps.push(["images-edits", edits]);
+        steps.push(["media", media]);
+        steps.push(["chat-image", chatImage]);
+      }
+    }
+    for (const pair of steps) {
+      const name = pair[0], fn = pair[1];
+      if (name === "images-v2" && !v2) continue;
+      if (kind === "gen" && name === "images" && polza) continue;
+      const ok = await runStep(name, fn);
+      if (ok) return ok;
+    }
+    return { error: errors.join(" | ").slice(0, 600) || LT(lang, emptyKey) };
+  },
+
   async rImageGen(ctx) {
     const lang = ctx.lang;
     const s = await this.getSettings();
     if (!this._toolAvailable(s, "image_gen"))
       return this._json(400, { error: LT(lang, "image_gen_off") });
     const cfg = this._toolCfg(s, "image_gen");
-    const payload = { model: cfg.model, prompt: ctx.body.prompt || "", n: 1 };
-    if (ctx.body.size) payload.size = ctx.body.size;
-    let obj;
-    try {
-      obj = await this._toolPost(cfg, "/images/generations", payload, 300000);
-    } catch (e) {
-      return this._json(502, { error: "image_gen: " + String(e.message || e) });
-    }
-    const item = ((obj || {}).data || [{}])[0] || {};
-    const url = await this._imageFromItem(item, lang, "image_gen_empty");
-    if (url instanceof Error) return this._json(502, { error: url.message });
-    return { image_url: url };
+    const res = await this._generateImage(cfg, "gen",
+      String(ctx.body.prompt || ""), null, ctx.body.size || "", lang);
+    if (res.error) return this._json(502, { error: "image_gen: " + res.error });
+    return { image_url: res.image_url };
   },
 
   async _toolPost(cfg, path, payload, timeoutMs) {
@@ -1685,7 +1956,7 @@ const LocalAPI = {
     if (!this._toolAvailable(s, "image_edit"))
       return this._json(400, { error: LT(lang, "image_edit_off") });
     const cfg = this._toolCfg(s, "image_edit");
-    // Исходное изображение: явное или последнее в диалоге (data-URL)
+    // Исходное изображение: явное или последнее вложенное в диалоге
     let dataUrl = String(ctx.body.image_url || "").trim();
     if (!dataUrl && ctx.body.dialog_id) {
       const rows = (await Store.listMessages(ctx.body.dialog_id)).slice().reverse();
@@ -1696,38 +1967,10 @@ const LocalAPI = {
     }
     if (!dataUrl || dataUrl.indexOf("data:image/") !== 0)
       return this._json(400, { error: LT(lang, "no_image_to_edit") });
-    // Multipart через fetch (FormData сам ставит boundary)
-    let blob;
-    try {
-      blob = await (await fetch(dataUrl)).blob();
-    } catch (e) {
-      return this._json(502, { error: "image_edit: " + netErrText(e) });
-    }
-    const fd = new FormData();
-    fd.append("model", cfg.model);
-    fd.append("prompt", ctx.body.prompt || "");
-    fd.append("image", blob, "image");
-    const url = String(cfg.base_url || "").replace(/\/+$/, "") + "/images/edits";
-    const headers = {};
-    const key = String(cfg.api_key || "").trim();
-    if (key) headers["Authorization"] = AUTH_PREFIX + key;
-    let resp;
-    try {
-      resp = await fetch(url, { method: "POST", headers, body: fd });
-    } catch (e) {
-      return this._json(502, { error: "image_edit: " + netErrText(e) });
-    }
-    if (!resp.ok) {
-      let detail;
-      try { detail = httpErrText(resp.status, await resp.json()); }
-      catch (e) { detail = "HTTP " + resp.status; }
-      return this._json(502, { error: "image_edit: " + detail });
-    }
-    const obj = await resp.json();
-    const item = ((obj || {}).data || [{}])[0] || {};
-    const out = await this._imageFromItem(item, lang, "image_edit_empty");
-    if (out instanceof Error) return this._json(502, { error: out.message });
-    return { image_url: out };
+    const res = await this._generateImage(cfg, "edit",
+      String(ctx.body.prompt || ""), dataUrl, "", lang);
+    if (res.error) return this._json(502, { error: "image_edit: " + res.error });
+    return { image_url: res.image_url };
   },
 
   /* ── Поиск в интернете ── */

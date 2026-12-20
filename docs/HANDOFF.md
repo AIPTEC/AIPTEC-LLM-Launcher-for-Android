@@ -369,6 +369,44 @@ Mock понимает слова-триггеры в сообщении: «те�
   перезагрузки разблокировка клавиатурой показывает все 7 диалогов,
   `Settings.load` отрабатывает.
 
+## Итерация 12 (20.12.2026): картинки — генерация и правка с автоопределением API
+
+- **Причина сбоя на Polza.ai** (`google/gemini-3.1-flash-lite-image`): приложение
+  стучалось в `{base}/images/generations`; у Polza это устаревший контроллер
+  `/api/v1/images/generations`, он отдаёт только `{requestId}` без картинки →
+  «image_gen вернул пустой результат». Рабочие маршруты по документации:
+  `/api/v2/images/generations` (OpenAI-совместимо, синхронно; при таймауте
+  >120 с возвращает `{id, status:"pending"}` → опрос `GET /api/v1/media/{id}`)
+  и Media API `POST /api/v1/media` с `{model, input:{prompt}}` (правка —
+  `input:{prompt, images:[{type:"base64", data:"data:image/…"}]}`), результат
+  — `data.url|b64_json` в completed-статусе. Для правки также поддерживается
+  OpenAI `/images/edits` (multipart).
+- **Автоопределение формата** (`LocalAPI._generateImage` в `www/js/local.js`
+  и `generate_image` в `server/app.py`): набор стратегий перебирается по
+  очереди, ответ разбирается универсальным экстрактором `_imgFromObj` /
+  `_img_from_obj` (data-URL, `b64_json`, `url`, `image_url`, `inlineData`,
+  `source.base64`, `message.images[]`, части content, markdown-картинки).
+  - генерация: polza — v2 → media → chat-image → v1; остальные — images(v1)
+    → v2 (если base оканчивается на /v1) → media → chat-image;
+  - правка: polza — media → chat-image → images/edits; остальные —
+    images/edits → media → chat-image.
+  - `chat-image`: `POST {base}/chat/completions` с `modalities:["image","text"]`,
+    для правки картинка в `content` как `image_url` data-URL часть;
+  - Media API: создание задачи + опрос `GET {v1}/media/{id}` каждые 1.5–4 с,
+    таймаут 240 с; статусы failed/cancelled → текст ошибки, completed →
+    картинка.
+  - Возвращается data-URL (у клиента) / файл в `/media/images/` (у сервера).
+  - Добавлены тексты ошибок `image_timeout`, `image_gen_failed`; в
+    настройках — подсказка `settings.img_auto_hint`.
+- Проверено: симулятор Polza (`scratch/polza_sim.py`, 8097 — не запускать
+  одновременно с тестами, тесты тоже занимают 8097!): JS — генерация v2,
+  v2-таймаут → опрос media, chat-fallback, правка через media; Python —
+  те же сценарии; тесты 10/10; mock эндпоинты `/v1/images/generations` и
+  `/v1/images/edits` работают как раньше (не-polza ветка).
+- Практический совет для Polza: в настройках инструментов картинок
+  достаточно LLM-endpoint `https://polza.ai/api/v1`, модели
+  `google/gemini-3.1-flash-lite-image` — формат выберется сам.
+
 ## Структура данных
 
 data/app.db: settings, dialogs(+summary, summary_upto), messages(+status

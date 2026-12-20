@@ -381,6 +381,8 @@ SERVER_TXT = {
         "image_gen_off": "Инструмент image_gen недоступен",
         "image_dl_failed": "не удалось скачать картинку: {err}",
         "image_gen_empty": "image_gen вернул пустой результат",
+        "image_timeout": "генерация не завершилась за отведённое время",
+        "image_gen_failed": "генерация не удалась: {err}",
         "image_edit_off": "Инструмент image_edit недоступен",
         "no_image_to_edit": "Нет изображения для редактирования — "
                             "прикрепи картинку к сообщению",
@@ -453,6 +455,8 @@ SERVER_TXT = {
         "image_gen_off": "The image_gen tool is unavailable",
         "image_dl_failed": "failed to download the image: {err}",
         "image_gen_empty": "image_gen returned an empty result",
+        "image_timeout": "generation did not finish in time",
+        "image_gen_failed": "generation failed: {err}",
         "image_edit_off": "The image_edit tool is unavailable",
         "no_image_to_edit": "No image to edit — attach a picture to a message "
                             "first",
@@ -1040,40 +1044,337 @@ def save_image_bytes(data):
     return "/media/images/" + name
 
 
-def tool_image_gen(handler, body, s):
-    lang = lang_of(handler.headers)
-    cfg = tool_cfg(s, "image_gen")
-    if not tool_available(s, "image_gen"):
-        return json_resp(handler, 400, {"error": ST(lang, "image_gen_off")})
-    payload = {"model": cfg["model"], "prompt": body.get("prompt", ""), "n": 1}
-    if body.get("size"):
-        payload["size"] = body["size"]
-    url = cfg["base_url"].rstrip("/") + "/images/generations"
+# --- Автоопределение API картинок -------------------------------------------
+# Провайдеры отдают картинки по-разному:
+#   • OpenAI-совместимый POST {base}/images/generations → {data:[{url|b64_json}]};
+#   • Polza.ai: {base}/images/generations (v1) — устаревший контроллер, отдаёт
+#     только {requestId}; рабочие пути — {v2}/images/generations (синхронно,
+#     при таймауте pending-id) и Media API {v1}/media (задача → GET
+#     {v1}/media/{id}); правка — Media API input.images[{type:"base64",data}]
+#     или /images/edits;
+#   • чат-модели с генерацией картинок: POST {base}/chat/completions с
+#     modalities:["image","text"], картинка в message.images[] или частях.
+# Стратегии перебираются по очереди, ответ разбирается универсальным
+# экстрактором. Зеркало www/js/local.js.
+
+def _api_v1(base):
+    base = (base or "").rstrip("/")
+    if base.endswith("/v2"):
+        return base[:-3] + "/v1"
+    return base
+
+
+def _api_v2(base):
+    base = (base or "").rstrip("/")
+    if base.endswith("/v2"):
+        return base
+    if base.endswith("/v1"):
+        return base[:-3] + "/v2"
+    return None
+
+
+def _is_polza(base):
+    return "polza.ai" in str(base or "").lower()
+
+
+def _img_from_obj(obj, depth=0):
+    if obj is None or depth > 8:
+        return None
+    if isinstance(obj, str):
+        s = obj.strip()
+        if s.lower().startswith("data:image/"):
+            return ("data", s)
+        m = re.search(r"!\[[^\]]*\]\(\s*(https?://[^)\s]+)\s*\)", s)
+        if m:
+            return ("url", m.group(1))
+        m = re.search(r"https?://[^\s)\"']+\.(?:png|jpe?g|webp|gif|avif)(?:\?[^\s)\"']*)?",
+                      s, re.I)
+        if m:
+            return ("url", m.group(0))
+        return None
+    if isinstance(obj, (list, tuple)):
+        for it in obj:
+            r = _img_from_obj(it, depth + 1)
+            if r:
+                return r
+        return None
+    if not isinstance(obj, dict):
+        return None
+    if isinstance(obj.get("b64_json"), str) and obj["b64_json"]:
+        return ("b64", obj["b64_json"], None)
+    inl = obj.get("inlineData") or obj.get("inline_data")
+    if isinstance(inl, dict) and isinstance(inl.get("data"), str) and inl["data"]:
+        return ("b64", inl["data"], inl.get("mimeType") or inl.get("mime_type"))
+    src = obj.get("source")
+    if isinstance(src, dict) and src.get("type") == "base64" and src.get("data"):
+        return ("b64", src["data"], src.get("media_type"))
+    if obj.get("image_url"):
+        u = obj["image_url"]
+        if isinstance(u, dict):
+            u = u.get("url")
+        if isinstance(u, str) and u:
+            r = _img_from_obj(u, depth + 1)
+            if r:
+                return r
+    if isinstance(obj.get("url"), str) and obj["url"]:
+        u = obj["url"].strip()
+        if u.lower().startswith("data:image/"):
+            return ("data", u)
+        if u.lower().startswith("http://") or u.lower().startswith("https://"):
+            return ("url", u)
+    if isinstance(obj.get("image"), str) and obj["image"]:
+        r = _img_from_obj(obj["image"], depth + 1)
+        if r:
+            return r
+    for k in ("data", "images", "image", "choices", "message", "content",
+              "output", "result", "results", "messages", "candidates",
+              "parts", "response"):
+        if k in obj and obj[k] is not None:
+            r = _img_from_obj(obj[k], depth + 1)
+            if r:
+                return r
+    for v in obj.values():
+        if isinstance(v, str) and v.lower().startswith("data:image/"):
+            return ("data", v)
+    return None
+
+
+def _mime_of_bytes(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    return "image/png"
+
+
+def _resolve_found(found, lang, empty_key):
+    """found → байты картинки. Бросает RuntimeError с понятным текстом."""
+    if not found:
+        raise RuntimeError(ST(lang, empty_key))
+    kind = found[0]
+    if kind == "data":
+        m = re.match(r"data:image/[\w.+-]+;base64,(.*)$", found[1], re.S)
+        if not m:
+            raise RuntimeError(ST(lang, empty_key))
+        import base64
+        return base64.b64decode(m.group(1))
+    if kind == "b64":
+        import base64
+        b = (found[1] or "").strip()
+        if b.lower().startswith("data:image/"):
+            return _resolve_found(("data", b), lang, empty_key)
+        try:
+            return base64.b64decode(b)
+        except Exception:
+            raise RuntimeError(ST(lang, empty_key))
+    if kind == "url":
+        try:
+            with urllib.request.urlopen(found[1], timeout=120) as r2:
+                return r2.read()
+        except Exception as e:
+            raise RuntimeError(ST(lang, "image_dl_failed", err=e))
+    raise RuntimeError(ST(lang, empty_key))
+
+
+def _image_http_json(cfg, method, url, payload=None, timeout=300):
+    """→ (status, data). Сетевые исключения пробрасываются."""
     headers = {"Content-Type": "application/json"}
-    if cfg.get("api_key"):
-        headers["Authorization"] = auth_header(cfg["api_key"])
-    req = urllib.request.Request(url, data=json.dumps(payload).encode(),
+    key = str(cfg.get("api_key") or "").strip()
+    if key:
+        headers["Authorization"] = auth_header(key)
+    data = None
+    if payload is not None and method != "GET":
+        data = json.dumps(payload).encode()
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.load(resp)
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read().decode("utf-8", "replace"))
+        except Exception:
+            body = {}
+        return e.code, body
+
+
+def _media_poll_py(cfg, base, mid, lang):
+    url = _api_v1(base) + "/media/" + urllib.parse.quote(str(mid), safe="")
+    deadline = time.time() + 240
+    wait = 1.5
+    while True:
+        time.sleep(wait)
+        if time.time() > deadline:
+            return {"error": ST(lang, "image_timeout")}
+        try:
+            st_code, d = _image_http_json(cfg, "GET", url, None, 30)
+        except Exception as e:
+            return {"error": f"{type(e).__name__}: {e}"}
+        if not (200 <= st_code < 300):
+            return {"error": upstream_error_text_code(st_code, d)}
+        d = d or {}
+        st = str(d.get("status") or "").lower()
+        if st in ("failed", "cancelled"):
+            msg = ((d.get("error") or {}).get("message") if isinstance(d.get("error"), dict) else None) or d.get("message") or st
+            return {"error": ST(lang, "image_gen_failed", err=msg)}
+        if st in ("completed", "succeeded", "success"):
+            f = _img_from_obj(d)
+            if f:
+                return {"found": f}
+            return {"error": ST(lang, "image_gen_empty")}
+        wait = min(4.0, wait + 0.5)
+
+
+def upstream_error_text_code(code, data):
+    detail = ""
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict):
+            detail = err.get("message") or ""
+        elif isinstance(err, str):
+            detail = err
+        detail = detail or data.get("message") or ""
+    return f"HTTP {code}: {detail or 'error'}"
+
+
+def _finish_image_result(cfg, base, data, lang, empty_key):
+    d = data if isinstance(data, dict) else {}
+    f = _img_from_obj(d)
+    if f:
+        return {"found": f}
+    st = str(d.get("status") or "").lower()
+    mid = d.get("id") or d.get("requestId") or d.get("task_id")
+    if mid and st in ("", "pending", "queued", "processing", "in_progress", "running"):
+        return _media_poll_py(cfg, base, mid, lang)
+    return {"error": ST(lang, empty_key)}
+
+
+def _try_json_attempt(cfg, base, url, payload, lang, empty_key, timeout=300):
+    try:
+        st_code, data = _image_http_json(cfg, "POST", url, payload, timeout)
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+    if not (200 <= st_code < 300):
+        return {"error": upstream_error_text_code(st_code, data)}
+    return _finish_image_result(cfg, base, data, lang, empty_key)
+
+
+def _post_image_multipart(cfg, base, img_bytes, prompt, lang, empty_key):
+    boundary = "----llmlauncher" + uuid.uuid4().hex
+
+    def field(name, value):
+        return (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+                f"{value}\r\n").encode()
+    parts = [field("model", cfg["model"]), field("prompt", prompt)]
+    parts.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; "
+        f"filename=\"image\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        .encode() + img_bytes + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode())
+    headers = {"Content-Type": "multipart/form-data; boundary=" + boundary}
+    key = str(cfg.get("api_key") or "").strip()
+    if key:
+        headers["Authorization"] = auth_header(key)
+    req = urllib.request.Request(base + "/images/edits", data=b"".join(parts),
                                  headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=300) as resp:
-            obj = json.load(resp)
-    except Exception as e:
-        return json_resp(handler, 502, {"error": "image_gen: " + upstream_error_text(e)})
-    item = (obj.get("data") or [{}])[0]
-    if item.get("b64_json"):
-        import base64
-        data = base64.b64decode(item["b64_json"])
-    elif item.get("url"):
+            data = json.load(resp)
+    except urllib.error.HTTPError as e:
         try:
-            with urllib.request.urlopen(item["url"], timeout=120) as r2:
-                data = r2.read()
-        except Exception as e:
-            return json_resp(handler, 502,
-                             {"error": ST(lang, "image_dl_failed", err=e)})
+            body = json.loads(e.read().decode("utf-8", "replace"))
+        except Exception:
+            body = {}
+        return {"error": upstream_error_text_code(e.code, body)}
+    except Exception as e:
+        return {"error": f"{type(e).__name__}: {e}"}
+    return _finish_image_result(cfg, base, data, lang, empty_key)
+
+
+def generate_image(cfg, kind, prompt, img_bytes=None, size="", lang="ru"):
+    """Генерация (kind="gen") или правка (kind="edit") с перебором стратегий.
+    Возвращает {"data": bytes} или {"error": str}."""
+    base = str(cfg.get("base_url") or "").rstrip("/")
+    v1 = _api_v1(base)
+    v2 = _api_v2(base)
+    polza = _is_polza(base)
+    empty_key = "image_edit_empty" if kind == "edit" else "image_gen_empty"
+    errors = []
+
+    def run(name, fn):
+        res = fn()
+        if res.get("found"):
+            try:
+                return {"data": _resolve_found(res["found"], lang, empty_key)}
+            except RuntimeError as e:
+                return {"error": str(e)}
+        errors.append(name + ": " + str(res.get("error") or "empty"))
+        return None
+
+    data_url = None
+    if img_bytes:
+        import base64
+        data_url = "data:" + _mime_of_bytes(img_bytes) + ";base64," + base64.b64encode(img_bytes).decode()
+
+    steps = []
+    if kind == "gen":
+        payload = {"model": cfg["model"], "prompt": prompt, "n": 1}
+        if size:
+            payload["size"] = size
+        images_v1 = lambda: _try_json_attempt(cfg, base, base + "/images/generations", payload, lang, empty_key)
+        images_v2 = lambda: _try_json_attempt(cfg, base, v2 + "/images/generations", payload, lang, empty_key)
+        media = lambda: _try_json_attempt(cfg, base, v1 + "/media",
+                                          {"model": cfg["model"], "input": {"prompt": prompt}}, lang, empty_key)
+        chat = lambda: _try_json_attempt(cfg, base, base + "/chat/completions",
+                                         {"model": cfg["model"], "modalities": ["image", "text"],
+                                          "messages": [{"role": "user", "content": prompt}]}, lang, empty_key)
+        if polza:
+            if v2:
+                steps.append(("images-v2", images_v2))
+            steps += [("media", media), ("chat-image", chat), ("images-v1", images_v1)]
+        else:
+            steps += [("images", images_v1)]
+            if v2:
+                steps.append(("images-v2", images_v2))
+            steps += [("media", media), ("chat-image", chat)]
     else:
-        return json_resp(handler, 502,
-                         {"error": ST(lang, "image_gen_empty")})
-    return json_resp(handler, 200, {"image_url": save_image_bytes(data)})
+        media = lambda: _try_json_attempt(cfg, base, v1 + "/media",
+                                          {"model": cfg["model"],
+                                           "input": {"prompt": prompt,
+                                                     "images": [{"type": "base64", "data": data_url}]}},
+                                          lang, empty_key)
+        chat = lambda: _try_json_attempt(cfg, base, base + "/chat/completions",
+                                         {"model": cfg["model"], "modalities": ["image", "text"],
+                                          "messages": [{"role": "user", "content": [
+                                              {"type": "text", "text": prompt},
+                                              {"type": "image_url", "image_url": {"url": data_url}}]}]},
+                                         lang, empty_key)
+        edits = lambda: _post_image_multipart(cfg, base, img_bytes, prompt, lang, empty_key)
+        if polza:
+            steps += [("media", media), ("chat-image", chat), ("images-edits", edits)]
+        else:
+            steps += [("images-edits", edits), ("media", media), ("chat-image", chat)]
+
+    for name, fn in steps:
+        ok = run(name, fn)
+        if ok:
+            return ok
+    return {"error": (" | ".join(errors))[:600] or ST(lang, empty_key)}
+
+
+def tool_image_gen(handler, body, s):
+    lang = lang_of(handler.headers)
+    if not tool_available(s, "image_gen"):
+        return json_resp(handler, 400, {"error": ST(lang, "image_gen_off")})
+    cfg = tool_cfg(s, "image_gen")
+    res = generate_image(cfg, "gen", str(body.get("prompt") or ""),
+                         size=str(body.get("size") or ""), lang=lang)
+    if res.get("error"):
+        return json_resp(handler, 502, {"error": "image_gen: " + res["error"]})
+    return json_resp(handler, 200, {"image_url": save_image_bytes(res["data"])})
 
 
 def tool_image_edit(handler, body, s, dialog_id=None):
@@ -1105,40 +1406,11 @@ def tool_image_edit(handler, body, s, dialog_id=None):
                          {"error": ST(lang, "no_image_to_edit")})
     with open(img_path, "rb") as f:
         img_bytes = f.read()
-    boundary = "----llmlauncher" + uuid.uuid4().hex
-    parts = []
-    def field(name, value):
-        return (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"
-                f"{value}\r\n").encode()
-    parts.append(field("model", cfg["model"]))
-    parts.append(field("prompt", body.get("prompt", "")))
-    parts.append(
-        f"--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; "
-        f"filename=\"image\"\r\nContent-Type: application/octet-stream\r\n\r\n"
-        .encode() + img_bytes + b"\r\n")
-    parts.append(f"--{boundary}--\r\n".encode())
-    body_bytes = b"".join(parts)
-    url = cfg["base_url"].rstrip("/") + "/images/edits"
-    headers = {"Content-Type": "multipart/form-data; boundary=" + boundary}
-    if cfg.get("api_key"):
-        headers["Authorization"] = auth_header(cfg["api_key"])
-    req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            obj = json.load(resp)
-    except Exception as e:
-        return json_resp(handler, 502, {"error": "image_edit: " + upstream_error_text(e)})
-    item = (obj.get("data") or [{}])[0]
-    if item.get("b64_json"):
-        import base64
-        data = base64.b64decode(item["b64_json"])
-    elif item.get("url"):
-        with urllib.request.urlopen(item["url"], timeout=120) as r2:
-            data = r2.read()
-    else:
-        return json_resp(handler, 502,
-                         {"error": ST(lang, "image_edit_empty")})
-    return json_resp(handler, 200, {"image_url": save_image_bytes(data)})
+    res = generate_image(cfg, "edit", str(body.get("prompt") or ""),
+                         img_bytes=img_bytes, lang=lang)
+    if res.get("error"):
+        return json_resp(handler, 502, {"error": "image_edit: " + res["error"]})
+    return json_resp(handler, 200, {"image_url": save_image_bytes(res["data"])})
 
 
 class DDGParser(HTMLParser):
