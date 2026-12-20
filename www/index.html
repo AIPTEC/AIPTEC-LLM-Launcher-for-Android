@@ -173,6 +173,40 @@
         </details>
 
         <details class="settings-group">
+          <summary><span data-i18n="settings.cat_model">Модель и характер</span><span class="sg-hint" data-i18n="settings.cat_model_hint">характер, промпт, температура, язык ответов</span></summary>
+          <div class="sg-body">
+            <fieldset>
+              <legend data-i18n="settings.model_legend">Модель и характер</legend>
+              <label><span data-i18n="settings.character">Характер ответов</span>
+                <select id="set-character">
+                  <option value="default" data-i18n="character.default">Обычный помощник</option>
+                  <option value="brief" data-i18n="character.brief">Коротко и по делу</option>
+                  <option value="friendly" data-i18n="character.friendly">Дружелюбный собеседник</option>
+                  <option value="expert" data-i18n="character.expert">Строгий эксперт</option>
+                  <option value="creative" data-i18n="character.creative">Творческий и образный</option>
+                </select>
+              </label>
+              <label><span data-i18n="settings.system_prompt">Свой системный промпт</span>
+                <textarea id="set-system-prompt" rows="3" data-i18n-ph="settings.system_prompt_ph" placeholder="Например: отвечай кратко, без вступлений…"></textarea>
+              </label>
+              <p class="hint" data-i18n="settings.system_prompt_hint">Добавляется к системному промпту как есть — на том языке, на котором напишешь. Пусто — не используется.</p>
+              <label><span data-i18n="settings.temperature">Температура (0–2)</span>
+                <input id="set-temperature" type="number" min="0" max="2" step="0.1" data-i18n-ph="settings.temperature_ph" placeholder="по умолчанию">
+              </label>
+              <p class="hint" data-i18n="settings.temperature_hint">Выше — ответы творческие и неожиданные, ниже — предсказуемее. 0.7 — золотая середина. Пусто — как настроено у провайдера.</p>
+              <label><span data-i18n="settings.reply_lang">Язык ответов модели</span>
+                <select id="set-reply-lang">
+                  <option value="auto" data-i18n="reply_lang.auto">Как у пользователя (авто)</option>
+                  <option value="ru" data-i18n="reply_lang.ru">Русский</option>
+                  <option value="en" data-i18n="reply_lang.en">English</option>
+                </select>
+              </label>
+              <p class="hint" data-i18n="settings.reply_lang_hint">Служебные инструкции (характер, инструменты, правила, сжатие истории) уходят модели на этом языке — переключение языка интерфейса их не меняет. Память, профиль и диалоги не переводятся.</p>
+            </fieldset>
+          </div>
+        </details>
+
+        <details class="settings-group">
           <summary><span data-i18n="settings.cat_chat">Чат и память</span><span class="sg-hint" data-i18n="settings.cat_chat_hint">профиль и сжатие длинных диалогов</span></summary>
           <div class="sg-body">
             <fieldset>

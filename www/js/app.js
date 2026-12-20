@@ -148,11 +148,18 @@ const App = {
     }
   },
 
-  onUnlock() {
-    // приложение уже запущено за экраном блокировки
+  /* После разблокировки ПИН-кодом приложение надо запустить: App.init при
+     установленном ПИН-коде останавливается на экране блокировки и start()
+     не вызывает. Без этого не грузились диалоги и настройки — казалось,
+     что «старые диалоги исчезли» (возвращались после снятия ПИН-кода). */
+  _started: false,
+
+  async onUnlock() {
+    if (!this._started) await this.start();
   },
 
   async start() {
+    this._started = true;
     Lock.hide();
     await Promise.all([this.loadDialogs(), Settings.load().catch(() => {})]);
     this.showView("chat");

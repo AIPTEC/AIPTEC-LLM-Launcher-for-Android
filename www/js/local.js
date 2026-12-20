@@ -163,7 +163,10 @@ function LT(lang, key, kw) {
 
 const DEFAULT_SETTINGS = {
   theme: "system",
-  llm: { base_url: "", api_key: "", model: "", max_context: 8192 },
+  llm: {
+    base_url: "", api_key: "", model: "", max_context: 8192,
+    character: "default", system_prompt: "", temperature: null, reply_lang: "auto",
+  },
   profile: { name: "", occupation: "" },
   summarization: { threshold: 0.5 },
   tools: {
@@ -193,6 +196,37 @@ function estimateTokens(text) {
 }
 
 const DATA_URL_RE = /data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+/g;
+const HAS_DATA_URL = /data:image\/[\w.+-]+;base64,/;
+
+/* Пресеты характера. Текст статический, поэтому есть в двух языках —
+   модели уходит вариант на языке ответов (llm.reply_lang), а не на языке
+   интерфейса. Пользовательский промпт и память не переводятся. */
+const CHARACTER_PRESETS = {
+  ru: {
+    default: "",
+    brief: "Отвечай максимально коротко и по делу: без вступлений и повторов; списки — только когда это помогает.",
+    friendly: "Общайся дружелюбно и по-простому, как хороший знакомый; поддерживай собеседника, но не льсти.",
+    expert: "Отвечай как строгий эксперт: точно, с опорой на факты и аргументы; если не уверен — честно предупреди.",
+    creative: "Отвечай живо и образно, предлагай неожиданные идеи и варианты, но не уходи от сути вопроса.",
+  },
+  en: {
+    default: "",
+    brief: "Answer as briefly and to the point as possible: no intros or repetition; use lists only when they help.",
+    friendly: "Talk in a friendly, easy-going way, like a good acquaintance; be supportive but do not flatter.",
+    expert: "Answer like a rigorous expert: precisely, grounded in facts and arguments; if unsure, say so honestly.",
+    creative: "Answer vividly and imaginatively, offer unexpected ideas and options, but stay on topic.",
+  },
+};
+
+/* Язык текста по алфавиту: кириллица/латиница (для авто-режима языка ответов) */
+function detectTextLang(text) {
+  const s = String(text || "");
+  const cyr = (s.match(/[\u0400-\u04FF\u0500-\u052F]/g) || []).length;
+  const lat = (s.match(/[A-Za-z]/g) || []).length;
+  if (cyr >= 2 && cyr >= lat) return "ru";
+  if (lat >= 2 && lat > cyr) return "en";
+  return "";
+}
 
 /* В контекст модели data-URL картинок не отправляем: это гигабайты base64,
    которые модель всё равно не видит. Заменяем на короткий плейсхолдер. */
@@ -864,12 +898,18 @@ const LocalAPI = {
     const en = lang === "en";
     let head, profHead, nameW, occW, memHead, toolsHead, toolsNone, fmtW,
       important, memoryTag;
+    const rl = String((s.llm || {}).reply_lang || "auto");
+    const forced = (rl === "ru" || rl === "en") ? rl : "";
     if (en) {
       head = "You are a helpful assistant in the user's local chat app. "
-        + "Respond in the user's language (default — English). "
+        + (forced === "en"
+            ? "Always reply in English. "
+            : "Respond in the user's language (default — English). ")
         + "Format answers in Markdown: code in fenced blocks with the "
         + "language (```...), lists, quotes (>), tables — where "
-        + "appropriate.";
+        + "appropriate. "
+        + "The user can attach images — they arrive with a message; look "
+        + "at them and use their content.";
       profHead = "About the user: "; nameW = "name — "; occW = "occupation — ";
       memHead = "Known facts about the user (from memory):\n";
       toolsHead = "Available tools (call them with a tag at the end of "
@@ -890,10 +930,14 @@ const LocalAPI = {
     } else {
       head = "Ты — полезный ассистент в локальном чат-приложении "
         + "пользователя. "
-        + "Отвечай на языке пользователя (по умолчанию — по-русски). "
+        + (forced === "ru"
+            ? "Всегда отвечай по-русски. "
+            : "Отвечай на языке пользователя (по умолчанию — по-русски). ")
         + "Оформляй ответы в Markdown: код — в блоках кода с указанием "
         + "языка "
-        + "(```...), списки, цитаты (>), таблицы — где уместно.";
+        + "(```...), списки, цитаты (>), таблицы — где уместно. "
+        + "Пользователь может прикреплять изображения — они приходят "
+        + "вместе с сообщением; смотри на них и учитывай содержимое.";
       profHead = "Сведения о пользователе: "; nameW = "имя — "; occW = "род занятий — ";
       memHead = "Известные факты о пользователе (из памяти):\n";
       toolsHead = "Доступные инструменты (вызывай тегом в конце сообщения, "
@@ -913,6 +957,12 @@ const LocalAPI = {
         + "1–2 тегов на ответ, только реально новые факты).";
     }
     const parts = [head];
+    // Характер (пресет) и собственный системный промпт пользователя
+    const presetKey = String((s.llm || {}).character || "default");
+    const preset = (CHARACTER_PRESETS[en ? "en" : "ru"] || {})[presetKey] || "";
+    if (preset) parts.push(preset);
+    const customPrompt = String((s.llm || {}).system_prompt || "").trim();
+    if (customPrompt) parts.push(customPrompt);
     const p = s.profile || {};
     if (p.name || p.occupation) {
       const bits = [];
@@ -986,6 +1036,37 @@ const LocalAPI = {
     return t;
   },
 
+  /* Язык, на котором идут статические инструкции модели: явный выбор из
+     настроек (llm.reply_lang) или по языку последнего сообщения пользователя.
+     Интерфейс может быть на другом языке — на промпт это не влияет. */
+  _replyLang(s, messages, uiLang) {
+    const rl = String((s.llm || {}).reply_lang || "auto");
+    if (rl === "ru" || rl === "en") return rl;
+    for (let i = (messages || []).length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m || m.role !== "user") continue;
+      const clean = String(m.content || "")
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+        .replace(DATA_URL_RE, " ");
+      const d = detectTextLang(clean);
+      if (d) return d;
+    }
+    return uiLang === "en" ? "en" : "ru";
+  },
+
+  /* Сообщение → { text, images: [dataUrl] }. Markdown-картинки с data-URL
+     вынимаем из текста: модели они уходят отдельными image_url-частями. */
+  _splitImages(content) {
+    const images = [];
+    let text = String(content || "");
+    text = text.replace(
+      /!\[[^\]]*\]\(\s*(data:image\/[\w.+-]+;base64,[A-Za-z0-9+/=]+)\s*\)/g,
+      (m0, url) => { images.push(url); return ""; });
+    text = text.replace(DATA_URL_RE, (url) => { images.push(url); return ""; });
+    text = text.replace(/\n{3,}/g, "\n\n").trim();
+    return { text, images };
+  },
+
   /* ── Контекст сообщений ── */
 
   buildMessages(s, dialog, messages, memories, lang) {
@@ -1004,17 +1085,37 @@ const LocalAPI = {
     const take = [];
     let used = 0;
     for (let i = rows.length - 1; i >= 0; i--) {
-      const content = stripDataUrls(rows[i].content, lang);
-      const t = estimateTokens(content) + 4;
+      const m = rows[i];
+      const raw = String(m.content || "");
+      const hasImg = HAS_DATA_URL.test(raw);
+      const split = hasImg ? this._splitImages(raw) : null;
+      const text = split
+        ? (split.text || LT(lang, "image_placeholder"))
+        : stripDataUrls(raw, lang);
+      // Картинка в vision-моделях — это сотни-тысячи токенов: считаем за 1200
+      const t = estimateTokens(text) + 4 +
+        (split ? split.images.length * 1200 : 0);
       if (used + t > budget && take.length) break;
-      take.push({ m: rows[i], content });
+      take.push({ m, text, images: split ? split.images : [] });
       used += t;
     }
     take.reverse();
-    for (const item of take) {
+    // Картинки реально отправляем только в последних сообщениях (не больше 4),
+    // чтобы не тащить всю историю вложений: старые остаются плейсхолдером.
+    const withImages = {};
+    let imgBudget = 4;
+    for (let i = take.length - 1; i >= 0 && imgBudget > 0; i--) {
+      const item = take[i];
+      if (!item.images.length || item.m.role === "assistant") continue;
+      const use = item.images.slice(-imgBudget);
+      withImages[i] = use;
+      imgBudget -= use.length;
+    }
+    for (let i = 0; i < take.length; i++) {
+      const item = take[i];
       const m = item.m;
       const role = m.role === "assistant" ? "assistant" : "user";
-      let c = item.content;
+      let c = item.text;
       if (m.role === "tool") {
         // Результаты инструментов подаём как user-сообщения (совместимо
         // со всеми OpenAI-compatible API) с явным префиксом.
@@ -1033,7 +1134,18 @@ const LocalAPI = {
           c = LT(lang, "tool_result_plain") + c;
         }
       }
-      msgs.push({ role, content: c });
+      const imgs = withImages[i] || [];
+      if (imgs.length) {
+        // Мультимодальный формат OpenAI-compatible: text + image_url части
+        const parts = [];
+        if (c) parts.push({ type: "text", text: c });
+        for (const url of imgs) {
+          parts.push({ type: "image_url", image_url: { url } });
+        }
+        msgs.push({ role, content: parts });
+      } else {
+        msgs.push({ role, content: c });
+      }
     }
     return msgs;
   },
@@ -1077,7 +1189,8 @@ const LocalAPI = {
 
   /* ── Суммаризация (перенос maybe_summarize) ── */
 
-  async maybeSummarize(s, dialog, messages, emit, lang) {
+  async maybeSummarize(s, dialog, messages, emit, lang, plang) {
+    plang = plang || lang; // язык промпта суммаризации (диалог), не UI
     const maxc = parseInt((s.llm || {}).max_context, 10) || 8192;
     const thr = (parseFloat(((s.summarization || {}).threshold)) || 0.5) * maxc;
     const upto = dialog.summary_upto || 0;
@@ -1102,17 +1215,17 @@ const LocalAPI = {
     if (!old.length) return;
     const frag = [];
     if (dialog.summary)
-      frag.push(LT(lang, "existing_summary") + "\n" + dialog.summary);
-    frag.push(LT(lang, "fragment"));
+      frag.push(LT(plang, "existing_summary") + "\n" + dialog.summary);
+    frag.push(LT(plang, "fragment"));
     for (const m of old) {
       const who = m.role !== "assistant"
-        ? LT(lang, "role_user") : LT(lang, "role_assistant");
+        ? LT(plang, "role_user") : LT(plang, "role_assistant");
       frag.push(who + ": " + stripDataUrls(m.content, lang));
     }
     const payload = {
       model: s.llm.model,
       messages: [
-        { role: "system", content: LT(lang, "summ_prompt") },
+        { role: "system", content: LT(plang, "summ_prompt") },
         { role: "user", content: frag.join("\n\n") },
       ],
       stream: false,
@@ -1211,22 +1324,29 @@ const LocalAPI = {
     return this._ndjson(async (send, state, upCtrl) => {
       const memories = await self._activeMemories();
       let messages = await Store.listMessages(dialogId);
+      // Язык статических инструкций модели (не зависит от языка интерфейса)
+      const mlang = self._replyLang(s, messages, lang);
       const origUpto = dialog.summary_upto || 0;
       try {
         // Суммаризация не блокирует чат при сбое — повторим в следующий раз
-        await self.maybeSummarize(s, dialog, messages, () => {}, lang);
+        await self.maybeSummarize(s, dialog, messages, () => {}, lang, mlang);
       } catch (e) { /* тихо */ }
       dialog = (await Store.getDialog(dialogId)) || dialog;
       messages = await Store.listMessages(dialogId);
-      const msgs = self.buildMessages(s, dialog, messages, memories, lang);
+      const msgs = self.buildMessages(s, dialog, messages, memories, mlang);
       if (mode === "continue") {
         const last = await Store.lastMessage(dialogId, "assistant");
-        if (last) msgs.push({ role: "user", content: LT(lang, "continue_instr") });
+        if (last) msgs.push({ role: "user", content: LT(mlang, "continue_instr") });
       }
       if ((dialog.summary_upto || 0) > origUpto)
         send({ type: "status", text: LT(lang, "context_compressed") });
 
       const payload = { model: s.llm.model, messages: msgs, stream: true };
+      const temp = (s.llm || {}).temperature;
+      if (temp !== null && temp !== undefined && temp !== "") {
+        const tf = parseFloat(temp);
+        if (isFinite(tf) && tf >= 0 && tf <= 2) payload.temperature = tf;
+      }
       const url = self._llmUrl(s, "/chat/completions");
       const headers = self._authHeaders(s.llm);
       const accumulated = [];

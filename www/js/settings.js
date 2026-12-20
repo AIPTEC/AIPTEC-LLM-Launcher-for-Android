@@ -22,6 +22,12 @@ const Settings = {
     this.$("set-api-key").value = s.llm.api_key || "";
     this.$("set-model").value = s.llm.model || "";
     this.$("set-max-context").value = s.llm.max_context || 8192;
+    this.$("set-character").value = s.llm.character || "default";
+    this.$("set-system-prompt").value = s.llm.system_prompt || "";
+    const temp = s.llm.temperature;
+    this.$("set-temperature").value =
+      (temp === null || temp === undefined || temp === "") ? "" : temp;
+    this.$("set-reply-lang").value = s.llm.reply_lang || "auto";
     this.$("set-name").value = s.profile.name || "";
     this.$("set-occupation").value = s.profile.occupation || "";
     this.$("set-threshold").value = s.summarization.threshold ?? 0.5;
@@ -66,6 +72,14 @@ const Settings = {
         model: this.$("set-model").value.trim(),
         max_context: Math.min(32768, Math.max(1024,
           parseInt(this.$("set-max-context").value, 10) || 8192)),
+        character: this.$("set-character").value || "default",
+        system_prompt: this.$("set-system-prompt").value,
+        temperature: (() => {
+          const raw = this.$("set-temperature").value.trim();
+          const f = parseFloat(raw);
+          return (raw !== "" && isFinite(f)) ? Math.max(0, Math.min(2, f)) : null;
+        })(),
+        reply_lang: this.$("set-reply-lang").value || "auto",
       },
       profile: {
         name: this.$("set-name").value.trim(),

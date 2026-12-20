@@ -42,6 +42,10 @@ DEFAULT_SETTINGS = {
         "api_key": "",
         "model": "",
         "max_context": 8192,
+        "character": "default",             # пресет характера
+        "system_prompt": "",                # свой системный промпт
+        "temperature": None,                # null = как у провайдера
+        "reply_lang": "auto",               # auto | ru | en
     },
     "profile": {"name": "", "occupation": ""},
     "summarization": {"threshold": 0.5},    # доля max_context
@@ -482,6 +486,53 @@ def ST(lang, key, **kw):
     return s
 
 
+CHARACTER_PRESETS = {
+    "ru": {
+        "default": "",
+        "brief": "Отвечай максимально коротко и по делу: без вступлений и повторов; списки — только когда это помогает.",
+        "friendly": "Общайся дружелюбно и по-простому, как хороший знакомый; поддерживай собеседника, но не льсти.",
+        "expert": "Отвечай как строгий эксперт: точно, с опорой на факты и аргументы; если не уверен — честно предупреди.",
+        "creative": "Отвечай живо и образно, предлагай неожиданные идеи и варианты, но не уходи от сути вопроса.",
+    },
+    "en": {
+        "default": "",
+        "brief": "Answer as briefly and to the point as possible: no intros or repetition; use lists only when they help.",
+        "friendly": "Talk in a friendly, easy-going way, like a good acquaintance; be supportive but do not flatter.",
+        "expert": "Answer like a rigorous expert: precisely, grounded in facts and arguments; if unsure, say so honestly.",
+        "creative": "Answer vividly and imaginatively, offer unexpected ideas and options, but stay on topic.",
+    },
+}
+
+
+def detect_text_lang(text):
+    """Язык текста по алфавиту: ru для кириллицы, en для латиницы, иначе ''."""
+    s = str(text or "")
+    cyr = len(CYR.findall(s))
+    lat = sum(1 for ch in s if ("a" <= ch <= "z") or ("A" <= ch <= "Z"))
+    if cyr >= 2 and cyr >= lat:
+        return "ru"
+    if lat >= 2 and lat > cyr:
+        return "en"
+    return ""
+
+
+def reply_lang_for(s, rows, ui_lang="ru"):
+    """Язык статических инструкций модели: llm.reply_lang или язык последнего
+    сообщения пользователя. Язык интерфейса — только запасной вариант."""
+    rl = str((s.get("llm") or {}).get("reply_lang") or "auto")
+    if rl in ("ru", "en"):
+        return rl
+    for m in reversed(list(rows)):
+        if m["role"] != "user":
+            continue
+        clean = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", str(m["content"] or ""))
+        clean = re.sub(r"data:image/[\w.+-]+;base64,[A-Za-z0-9+/=]+", " ", clean)
+        d = detect_text_lang(clean)
+        if d:
+            return d
+    return "en" if ui_lang == "en" else "ru"
+
+
 def build_system_prompt(conn, s, lang="ru"):
     en = lang == "en"
     if en:
@@ -531,7 +582,29 @@ def build_system_prompt(conn, s, lang="ru"):
                       "конец "
                       "ответа тег: <memory>краткий факт</memory> (не более "
                       "1–2 тегов на ответ, только реально новые факты).")
+    reply_lang = str((s.get("llm") or {}).get("reply_lang") or "auto")
+    if en:
+        if reply_lang == "en":
+            head = head.replace(
+                "Respond in the user's language (default — English).",
+                "Always reply in English.")
+        head += (" The user can attach images — they arrive with a message; "
+                 "look at them and use their content.")
+    else:
+        if reply_lang == "ru":
+            head = head.replace(
+                "Отвечай на языке пользователя (по умолчанию — по-русски).",
+                "Всегда отвечай по-русски.")
+        head += (" Пользователь может прикреплять изображения — они приходят "
+                  "вместе с сообщением; смотри на них и учитывай содержимое.")
     parts = [head]
+    preset_key = str((s.get("llm") or {}).get("character") or "default")
+    preset = (CHARACTER_PRESETS["en" if en else "ru"]).get(preset_key) or ""
+    if preset:
+        parts.append(preset)
+    custom_prompt = str((s.get("llm") or {}).get("system_prompt") or "").strip()
+    if custom_prompt:
+        parts.append(custom_prompt)
     p = s.get("profile") or {}
     if p.get("name") or p.get("occupation"):
         bits = []
@@ -578,6 +651,22 @@ def build_system_prompt(conn, s, lang="ru"):
     return "\n\n".join(parts)
 
 
+HAS_DATA_URL = re.compile(r"data:image/[\w.+-]+;base64,")
+
+
+def split_images(content):
+    """Сообщение → (текст без картинок, [data-URL картинок])."""
+    images = []
+    text = str(content or "")
+    text = re.sub(
+        r"!\[[^\]]*\]\(\s*(data:image/[\w.+-]+;base64,[A-Za-z0-9+/=]+)\s*\)",
+        lambda m: (images.append(m.group(1)), "")[1], text)
+    text = re.sub(r"data:image/[\w.+-]+;base64,[A-Za-z0-9+/=]+",
+                  lambda m: (images.append(m.group(0)), "")[1], text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text, images
+
+
 def build_messages(conn, dialog, s, lang="ru"):
     en = lang == "en"
     msgs = [{"role": "system", "content": build_system_prompt(conn, s, lang)}]
@@ -590,15 +679,30 @@ def build_messages(conn, dialog, s, lang="ru"):
     rows = messages_for_context(conn, dialog["id"], dialog["summary_upto"])
     take, used = [], 0
     for m in reversed(rows):
-        t = estimate_tokens(m["content"]) + 4
+        raw = str(m["content"] or "")
+        split = split_images(raw) if HAS_DATA_URL.search(raw) else None
+        text = (split[0] or ST(lang, "image_placeholder")) if split else raw
+        t = (estimate_tokens(text) + 4
+             + (len(split[1]) * 1200 if split else 0))
         if used + t > budget and take:
             break
-        take.append(m)
+        take.append((m, text, split[1] if split else []))
         used += t
     take.reverse()
-    for m in take:
+    # Картинки реально уходят только в последних сообщениях (не больше 4)
+    with_images, img_budget = {}, 4
+    for i in range(len(take) - 1, -1, -1):
+        if img_budget <= 0:
+            break
+        m, _text, imgs = take[i]
+        if not imgs or m["role"] == "assistant":
+            continue
+        use = imgs[-img_budget:]
+        with_images[i] = use
+        img_budget -= len(use)
+    for i, (m, text, _imgs) in enumerate(take):
         role = "assistant" if m["role"] == "assistant" else "user"
-        content = m["content"]
+        content = text
         if m["role"] == "tool":
             # Результаты инструментов подаём как user-сообщения (совместимо
             # со всеми OpenAI-compatible API) с явным префиксом.
@@ -614,7 +718,17 @@ def build_messages(conn, dialog, s, lang="ru"):
                                  or ("unknown" if en else "неизвестная"))
             except (json.JSONDecodeError, TypeError, ValueError):
                 content = ST(lang, "tool_result_plain") + content
-        msgs.append({"role": role, "content": content})
+        imgs = with_images.get(i) or []
+        if imgs:
+            # Мультимодальный формат OpenAI-compatible: text + image_url
+            parts = []
+            if content:
+                parts.append({"type": "text", "text": content})
+            for url in imgs:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+            msgs.append({"role": role, "content": parts})
+        else:
+            msgs.append({"role": role, "content": content})
     return msgs
 
 
@@ -660,10 +774,11 @@ def upstream_error_text(e):
 # Суммаризация
 # ---------------------------------------------------------------------------
 
-def maybe_summarize(conn, dialog, s, emit, lang="ru"):
+def maybe_summarize(conn, dialog, s, emit, lang="ru", plang=None):
     """Сжимает старую часть диалога в summary. Атомарно: единственное состояние
     меняется одним UPDATE после успешного ответа LLM; при обрыве БД не тронута,
     суммаризация повторится при следующем запросе."""
+    plang = plang or lang  # язык промпта суммаризации (диалог), не UI
     maxc = int(s["llm"].get("max_context") or 8192)
     thr = float(s["summarization"].get("threshold") or 0.5) * maxc
     rows = messages_for_context(conn, dialog["id"], dialog["summary_upto"])
@@ -690,16 +805,16 @@ def maybe_summarize(conn, dialog, s, emit, lang="ru"):
         return
     frag = []
     if dialog["summary"]:
-        frag.append(ST(lang, "existing_summary") + "\n" + dialog["summary"])
-    frag.append(ST(lang, "fragment"))
+        frag.append(ST(plang, "existing_summary") + "\n" + dialog["summary"])
+    frag.append(ST(plang, "fragment"))
     for m in old:
-        who = (ST(lang, "role_user") if m["role"] != "assistant"
-               else ST(lang, "role_assistant"))
+        who = (ST(plang, "role_user") if m["role"] != "assistant"
+               else ST(plang, "role_assistant"))
         frag.append(f"{who}: {m['content']}")
     payload = {
         "model": s["llm"]["model"],
         "messages": [
-            {"role": "system", "content": ST(lang, "summ_prompt")},
+            {"role": "system", "content": ST(plang, "summ_prompt")},
             {"role": "user", "content": "\n\n".join(frag)},
         ],
         "stream": False,
@@ -766,11 +881,15 @@ def handle_chat(handler, body):
             sse.open()
             sse.send({"type": "error", "text": msg})
             return
+        msg_rows = conn.execute(
+            "SELECT role, content FROM messages WHERE dialog_id=? ORDER BY id",
+            (dialog_id,)).fetchall()
+        plang = reply_lang_for(s, msg_rows, lang)
         try:
-            maybe_summarize(conn, dialog, s, lambda o: None, lang)
+            maybe_summarize(conn, dialog, s, lambda o: None, lang, plang)
         except RuntimeError:
             pass  # не блокируем чат из-за суммаризации; повторим в следующий раз
-        messages = build_messages(conn, dialog, s, lang)
+        messages = build_messages(conn, dialog, s, plang)
         if mode == "continue":
             last_asst = conn.execute(
                 "SELECT content FROM messages WHERE dialog_id=? AND role='assistant' "
@@ -778,7 +897,7 @@ def handle_chat(handler, body):
             if last_asst:
                 messages.append({
                     "role": "user",
-                    "content": ST(lang, "continue_instr")})
+                    "content": ST(plang, "continue_instr")})
         sse = SSE(handler)
         sse.open()
         # суммаризация могла сработать — сообщим клиенту статусами
@@ -788,6 +907,14 @@ def handle_chat(handler, body):
             sse.send({"type": "status",
                       "text": ST(lang, "context_compressed")})
         payload = {"model": s["llm"]["model"], "messages": messages, "stream": True}
+        temp = s["llm"].get("temperature")
+        if temp is not None and temp != "":
+            try:
+                tf = float(temp)
+                if 0 <= tf <= 2:
+                    payload["temperature"] = tf
+            except (TypeError, ValueError):
+                pass
         accumulated = []
         client_gone = False
         try:
