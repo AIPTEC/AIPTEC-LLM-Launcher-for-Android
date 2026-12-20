@@ -200,7 +200,7 @@ const I18N = {
     "pin.fail": "Не получилось",
 
     "badge.not_configured": "LLM не настроен",
-    "about.version": "версия 1.0.0",
+    "about.version": "версия",
     "about.text1": "Локальный лаунчер ИИ моделей через API прямо с мобильного устройства. Открытый исходный код и бесплатная сборка.",
     "about.text2": "Все данные — диалоги, настройки и ключи — хранятся только на устройстве, в локальной базе. Без аккаунтов и облаков.",
     "about.site": "Сайт автора — aiptec.pro",
@@ -463,7 +463,7 @@ const I18N = {
     "pin.fail": "Something went wrong",
 
     "badge.not_configured": "LLM not configured",
-    "about.version": "version 1.0.0",
+    "about.version": "version",
     "about.text1": "A local launcher for AI models over API, straight from your mobile device. Open source and free to use.",
     "about.text2": "All data — chats, settings and keys — is stored only on the device, in a local database. No accounts, no clouds.",
     "about.site": "Author's site — aiptec.pro",

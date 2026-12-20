@@ -158,7 +158,22 @@ const App = {
     if (!this._started) await this.start();
   },
 
+  /* Версия приложения из нативной сборки (BuildConfig.VERSION_NAME через
+     JS-мост AiptecApp). В браузере/без моста остаётся значение из вёрстки. */
+  applyVersion() {
+    let v = "";
+    try {
+      if (window.AiptecApp && typeof window.AiptecApp.version === "function") {
+        v = String(window.AiptecApp.version() || "").trim();
+      }
+    } catch (e) { v = ""; }
+    if (!v) return;
+    document.querySelectorAll(".app-version, .app-version-inline")
+      .forEach((el) => { el.textContent = v; });
+  },
+
   async start() {
+    this.applyVersion();
     this._started = true;
     Lock.hide();
     await Promise.all([this.loadDialogs(), Settings.load().catch(() => {})]);

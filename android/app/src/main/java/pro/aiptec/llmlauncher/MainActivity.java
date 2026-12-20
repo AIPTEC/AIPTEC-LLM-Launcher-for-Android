@@ -2,6 +2,7 @@ package pro.aiptec.llmlauncher;
 
 import android.os.Bundle;
 import android.view.ViewGroup;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import androidx.core.graphics.Insets;
@@ -28,11 +29,21 @@ public class MainActivity extends BridgeActivity {
 
     private int lastKbCss = -1;
 
+    /** JS-мост для версии приложения (window.AiptecApp.version()). */
+    public static class AppInfo {
+        @JavascriptInterface
+        public String version() {
+            return BuildConfig.VERSION_NAME;
+        }
+    }
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         WebView webView = getBridge().getWebView();
         if (webView == null) return;
+        // Версия приложения для экранов «О приложении» и сайдбара
+        webView.addJavascriptInterface(new AppInfo(), "AiptecApp");
         final float density = getResources().getDisplayMetrics().density;
 
         ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {

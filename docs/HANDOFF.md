@@ -530,6 +530,26 @@ Mock понимает слова-триггеры в сообщении: «те�
   media-only → 200; `/api/tts/models` → 4 из 7. UI-кнопка/далист проверены в
   браузере. Тесты 10/10. Подписанный APK, релиз v1.0.2.
 
+## Итерация 17 (20.12.2026): версия приложения в интерфейсе
+
+- Номер версии был захардкожен: `www/index.html` (`.app-version` = 1.0.0 и
+  `about-version-inline`), `www/js/i18n.js` (`about.version`: «версия 1.0.0»),
+  `www/js/local.js` (`LocalAPI.version`).
+- Решение: нативный JS-мост в `MainActivity.java`:
+  `webView.addJavascriptInterface(new AppInfo(), "AiptecApp")`,
+  `AppInfo.version()` возвращает `BuildConfig.VERSION_NAME`. В `app.js`
+  добавлен `App.applyVersion()` (вызывается в `start()`): если есть
+  `window.AiptecApp.version()`, подставляет версию в `.app-version` и
+  `.app-version-inline`. В разметке «О приложении»: `<span data-i18n="about.version">версия</span>
+  <span class="app-version-inline">1.0.0</span>`; i18n about.version =
+  «версия»/«version» — при смене языка номер сохраняется.
+- `.github/workflows/build-apk.yml` передаёт `VERSION_NAME` = имя тега (v1.0.3);
+  в `android/app/build.gradle` `versionName` теперь без ведущей «v»:
+  `(System.getenv("VERSION_NAME") ?: "1.0.0").replaceFirst("^v", "")`.
+- Проверено в браузере: window.AiptecApp = {version:()=>"1.0.3"} →
+  сайдбар и «О приложении» показывают «1.0.3», после смены языка тоже.
+  В релизном APK версия берётся из BuildConfig (проверить badging).
+
 ## Структура данных
 
 data/app.db: settings, dialogs(+summary, summary_upto), messages(+status
