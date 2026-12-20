@@ -21,10 +21,11 @@ jobs:
           node-version: 20
           cache: npm
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
 
       - name: Install dependencies
         run: npm ci
@@ -38,15 +39,18 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk AIPTEC-LLM-Launcher.apk
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AIPTEC-LLM-Launcher-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: AIPTEC-LLM-Launcher-apk
+          path: AIPTEC-LLM-Launcher.apk
 
       - name: Attach APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: android/app/build/outputs/apk/debug/app-debug.apk
+          files: AIPTEC-LLM-Launcher.apk
           generate_release_notes: true
