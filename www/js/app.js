@@ -433,6 +433,19 @@ const App = {
       else Chat.send();
     });
 
+    // Клавиатура: если окно не ресайзится (adjustResize не сработал),
+    // поднимаем композер на высоту клавиатуры через VisualViewport.
+    if (window.visualViewport) {
+      const onVV = () => {
+        const shrink = Math.max(0, window.innerHeight - window.visualViewport.height);
+        document.documentElement.style.setProperty(
+          "--kb", shrink > 80 ? shrink + "px" : "0px");
+      };
+      window.visualViewport.addEventListener("resize", onVV);
+      window.visualViewport.addEventListener("scroll", onVV);
+      onVV();
+    }
+
     // Прикрепление изображения (для image_edit)
     const file = this.$("attach-file");
     this.$("btn-attach").addEventListener("click", () => file.click());

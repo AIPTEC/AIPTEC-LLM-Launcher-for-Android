@@ -52,6 +52,7 @@ const LTXT = {
     model_hint: " Провайдер сейчас эту модель не пропускает — "
       + "попробуй другую в настройках.",
     model_down: "endpoint доступен, но модель «{model}» не отвечает: {err}{hint}",
+    key_rejected: "Эндпоинт отклонил ключ (HTTP 401). Скопируйте API-ключ заново из кабинета провайдера — проверьте пробелы; возможно, ключ отозван.",
     tool_disabled: "выключен в настройках",
     tool_not_configured: "не настроен: укажи endpoint и модель "
       + "(или настрой основную LLM)",
@@ -97,6 +98,7 @@ const LTXT = {
     provider_down: " — the model provider is temporarily unavailable; "
       + "try another model in settings.",
     empty_response: "The model returned an empty response.",
+    key_rejected: "The endpoint rejected the key (HTTP 401). Re-copy the API key from the provider's dashboard — check for spaces; the key may have been revoked.",
     summary_start: "The conversation is long — compressing the older "
       + "part into a summary…",
     summary_done: "Summary ready (compressed {n} messages, ~{t} tokens).",
@@ -291,8 +293,57 @@ const Http = {
 
 /* ── LocalAPI: маршруты /api/* ── */
 
+/* ── Шифрование вводимых секретов ключом от ПИН-кода ──
+   Ключи API не хранятся в открытом виде: PBKDF2(ПИН, соль) → AES-GCM-256.
+   Расшифровка возможна только после ввода ПИН-кода (разблокировки) — ключ
+   живёт в памяти до выхода из приложения. Без crypto.subtle (небезопасный
+   контекст) — честный откат: данные хранятся как есть. */
+
+const EncCrypto = {
+  available() {
+    return !!(window.crypto && window.crypto.subtle && window.crypto.getRandomValues);
+  },
+
+  async derive(pin, saltHex) {
+    const mat = await crypto.subtle.importKey(
+      "raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveKey"]);
+    return crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: new TextEncoder().encode(saltHex),
+        iterations: 150000, hash: "SHA-256" },
+      mat, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  },
+
+  _b64(buf) {
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  },
+
+  _unb64(s) {
+    const bin = atob(s);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  },
+
+  async encrypt(key, plaintext) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv }, key, new TextEncoder().encode(plaintext));
+    return { iv: this._b64(iv.buffer), ct: this._b64(ct) };
+  },
+
+  async decrypt(key, blob) {
+    const pt = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: this._unb64(blob.iv) }, key, this._unb64(blob.ct));
+    return new TextDecoder().decode(pt);
+  },
+};
+
 const LocalAPI = {
   version: "1.0.0",
+  _sessionKey: null, // AES-ключ из ПИН-кода (после разблокировки), только в памяти
 
   async handle(fullPath, init) {
     init = init || {};
@@ -402,11 +453,18 @@ const LocalAPI = {
 
   async getSettings() {
     const stored = (await Store.getSettings()) || {};
-    return this._deepMerge(DEFAULT_SETTINGS, stored);
+    const merged = this._deepMerge(DEFAULT_SETTINGS, stored);
+    // Шифртексты расшифровываются только в памяти, после ввода ПИН-кода
+    if (this._sessionKey) await this._decryptSecretsIn(merged, this._sessionKey);
+    return merged;
   },
 
   async mergeSettings(partial) {
-    const merged = this._deepMerge(await this.getSettings(), partial || {});
+    // База — СЫРЫЕ данные из хранилища (шифртексты), чтобы слияние
+    // не перезаписало шифртексты открытым текстом
+    const stored = (await Store.getSettings()) || {};
+    const merged = this._deepMerge(
+      this._deepMerge(DEFAULT_SETTINGS, stored), partial || {});
     // Потолок контекста: не даём просить у модели больше 32k токенов
     let mc = parseInt(merged.llm && merged.llm.max_context, 10);
     if (!isFinite(mc)) mc = 8192;
@@ -427,16 +485,34 @@ const LocalAPI = {
   },
 
   async rSettingsGet() {
-    const s = await this.getSettings();
+    const s = await this.getSettings(); // уже расшифровано, если стоит ПИН
     delete s.pin_hash;
     delete s.pin_salt;
+    delete s.enc_salt;
+    this._stripEnc(s);
     return s;
   },
 
   async rSettingsPost(ctx) {
-    const merged = await this.mergeSettings(ctx.body);
+    const body = ctx.body || {};
+    const stored = (await Store.getSettings()) || {};
+    // Если стоит ПИН — входные открытые ключи шифруем перед записью
+    if (stored.pin_hash && this._sessionKey && EncCrypto.available()) {
+      const copy = JSON.parse(JSON.stringify(body));
+      await this._encryptSecretsIn(copy, this._sessionKey);
+      const merged = await this.mergeSettings(copy);
+      await this._decryptSecretsIn(merged, this._sessionKey);
+      delete merged.pin_hash;
+      delete merged.pin_salt;
+      delete merged.enc_salt;
+      this._stripEnc(merged);
+      return merged;
+    }
+    const merged = await this.mergeSettings(body);
     delete merged.pin_hash;
     delete merged.pin_salt;
+    delete merged.enc_salt;
+    this._stripEnc(merged);
     return merged;
   },
 
@@ -479,27 +555,155 @@ const LocalAPI = {
     const pin = String(ctx.body.pin || "");
     if (!/^\d{3,8}$/.test(pin))
       return this._json(400, { ok: false, message: LT(lang, "pin_range") });
-    const s = await this.getSettings();
-    if (s.pin_hash) {
+    const stored = (await Store.getSettings()) || {};
+    if (stored.pin_hash) {
       if (!ctx.body.current || !(await this._verifyPin(ctx.body.current)))
         return this._json(400, { ok: false, message: LT(lang, "pin_wrong_current") });
     }
     const salt = this._randHex(16);
     const hash = await this._sha256Hex(salt + pin);
-    await this.mergeSettings({ pin_hash: hash, pin_salt: salt, pin_len: pin.length });
+    const patch = { pin_hash: hash, pin_salt: salt, pin_len: pin.length };
+    // Ключи API: шифруем заново под новый ПИН (или вешаем шифр впервые)
+    if (EncCrypto.available()) {
+      const encSalt = this._randHex(16);
+      const newKey = await EncCrypto.derive(pin, encSalt);
+      const work = JSON.parse(JSON.stringify(stored));
+      if (stored.pin_hash && stored.enc_salt) {
+        // Смена ПИН: сначала расшифровываем старым ключом
+        try {
+          const oldKey = await EncCrypto.derive(
+            String(ctx.body.current || ""), stored.enc_salt);
+          await this._decryptSecretsIn(work, oldKey);
+        } catch (e) { /* шифртекст не читается — ключи придётся ввести заново */ }
+      }
+      await this._encryptSecretsIn(work, newKey);
+      patch.enc_salt = encSalt;
+      patch.llm = work.llm;
+      patch.tools = work.tools;
+      await this.mergeSettings(patch);
+      this._sessionKey = newKey;
+    } else {
+      await this.mergeSettings(patch);
+    }
     return { ok: true, message: "ok" };
   },
 
   async rPinVerify(ctx) {
-    return { ok: await this._verifyPin(String(ctx.body.pin || "")) };
+    const pin = String(ctx.body.pin || "");
+    const ok = await this._verifyPin(pin);
+    // Удачная разблокировка — выводим сессионный ключ для шифртекстов
+    if (ok) await this._initSessionKey(pin);
+    return { ok };
   },
 
   async rPinRemove(ctx) {
     const lang = ctx.lang;
-    if (!(await this._verifyPin(ctx.body.current || "")))
+    const cur = String(ctx.body.current || "");
+    if (!(await this._verifyPin(cur)))
       return this._json(400, { ok: false, message: LT(lang, "pin_wrong") });
-    await this.mergeSettings({ pin_hash: null, pin_salt: null, pin_len: null });
+    const stored = (await Store.getSettings()) || {};
+    if (stored.enc_salt && EncCrypto.available()) {
+      // ПИН-кода больше нет — расшифровываем ключи обратно в открытый текст
+      const key = this._sessionKey || await EncCrypto.derive(cur, stored.enc_salt);
+      const work = JSON.parse(JSON.stringify(stored));
+      await this._decryptSecretsIn(work, key);
+      for (const path of this._secretPaths()) {
+        this._setByPath(work, path.slice(0, -1)
+          .concat([path[path.length - 1] + "_enc"]), null);
+      }
+      work.enc_salt = null;
+      work.pin_hash = null;
+      work.pin_salt = null;
+      work.pin_len = null;
+      await this.mergeSettings(work);
+    } else {
+      await this.mergeSettings({ pin_hash: null, pin_salt: null, pin_len: null });
+    }
+    this._sessionKey = null;
     return { ok: true, message: "ok" };
+  },
+
+  /* ── Хелперы шифрования секретов ── */
+
+  _secretPaths() {
+    return [
+      ["llm", "api_key"],
+      ["tools", "image_gen", "api_key"],
+      ["tools", "image_edit", "api_key"],
+      ["tools", "web_search", "brave_key"],
+    ];
+  },
+
+  _getByPath(obj, path) {
+    let cur = obj;
+    for (const k of path) {
+      if (!cur || typeof cur !== "object") return undefined;
+      cur = cur[k];
+    }
+    return cur;
+  },
+
+  _setByPath(obj, path, value) {
+    let cur = obj;
+    for (let i = 0; i < path.length - 1; i++) {
+      if (typeof cur[path[i]] !== "object" || cur[path[i]] === null) cur[path[i]] = {};
+      cur = cur[path[i]];
+    }
+    cur[path[path.length - 1]] = value;
+  },
+
+  /* Убрать *_enc из ответа UI (в хранилище они остаются) */
+  _stripEnc(obj) {
+    for (const path of this._secretPaths()) {
+      const name = path[path.length - 1] + "_enc";
+      let cur = obj;
+      for (let i = 0; i < path.length - 1 && cur; i++) cur = cur[path[i]];
+      if (cur && typeof cur === "object") delete cur[name];
+    }
+  },
+
+  async _encryptSecretsIn(obj, key) {
+    for (const path of this._secretPaths()) {
+      const encName = path[path.length - 1] + "_enc";
+      const encPath = path.slice(0, -1).concat([encName]);
+      const plain = this._getByPath(obj, path);
+      if (typeof plain === "string" && plain.trim()) {
+        this._setByPath(obj, encPath, await EncCrypto.encrypt(key, plain));
+        this._setByPath(obj, path, "");
+      } else if (plain !== undefined) {
+        // ключ очищен в форме — чистим устаревший шифртекст
+        this._setByPath(obj, encPath, null);
+      }
+    }
+    return obj;
+  },
+
+  async _decryptSecretsIn(obj, key) {
+    for (const path of this._secretPaths()) {
+      const encName = path[path.length - 1] + "_enc";
+      const enc = this._getByPath(obj, path.slice(0, -1).concat([encName]));
+      if (enc && enc.ct) {
+        try {
+          this._setByPath(obj, path,
+            key ? await EncCrypto.decrypt(key, enc) : "");
+        } catch (e) {
+          this._setByPath(obj, path, ""); // не тот ключ — не роняем приложение
+        }
+      }
+    }
+    return obj;
+  },
+
+  async _initSessionKey(pin) {
+    this._sessionKey = null;
+    if (!EncCrypto.available()) return;
+    const stored = (await Store.getSettings()) || {};
+    if (!stored.enc_salt) return;
+    try {
+      this._sessionKey = await EncCrypto.derive(pin, stored.enc_salt);
+    } catch (e) {
+      this._sessionKey = null;
+    }
   },
 
   /* ── Диалоги ── */
@@ -1219,7 +1423,8 @@ const LocalAPI = {
       return { ok: true, detail: LT(lang, "endpoint_ok", { model }) };
     } catch (e) {
       let hint = "";
-      if (e.httpStatus >= 500) hint = LT(lang, "model_hint");
+      if (e.httpStatus === 401) hint = " " + LT(lang, "key_rejected");
+      else if (e.httpStatus >= 500) hint = LT(lang, "model_hint");
       return { ok: false,
         detail: LT(lang, "model_down", {
           model, err: String(e.message || e).slice(0, 220), hint }) };
