@@ -104,31 +104,43 @@ const Chat = {
     const actions = document.createElement("div");
     actions.className = "msg-actions";
 
-    const copyBtn = document.createElement("button");
-    copyBtn.innerHTML = icon("copy", 15) + " " + escapeHtml(t("copy"));
-    copyBtn.addEventListener("click", async () => {
+    const iconBtn = (name, title, onClick) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "icon-only";
+      b.title = title;
+      b.setAttribute("aria-label", title);
+      b.innerHTML = icon(name, 15);
+      b.addEventListener("click", onClick);
+      return b;
+    };
+
+    const copyBtn = iconBtn("copy", t("copy"), async () => {
       try {
         await navigator.clipboard.writeText(m.content);
-        copyBtn.innerHTML = icon("check", 15) + " " + escapeHtml(t("copied"));
-        setTimeout(() => { copyBtn.innerHTML = icon("copy", 15) + " " + escapeHtml(t("copy")); }, 1200);
+        copyBtn.innerHTML = icon("check", 15);
+        copyBtn.title = t("copied");
+        setTimeout(() => {
+          copyBtn.innerHTML = icon("copy", 15);
+          copyBtn.title = t("copy");
+        }, 1200);
       } catch (e) { toast(t("copy.fail")); }
     });
     actions.appendChild(copyBtn);
 
     if (m.role === "assistant") {
-      const speakBtn = document.createElement("button");
-      speakBtn.innerHTML = icon("volume", 15) + " " + escapeHtml(t("speak"));
-      speakBtn.addEventListener("click", () => Voice.speak(m.content));
-      actions.appendChild(speakBtn);
+      actions.appendChild(iconBtn("volume", t("speak"),
+        () => Voice.speak(m.content)));
 
       if (isLastAssistant) {
-        const againBtn = document.createElement("button");
-        againBtn.innerHTML = icon("refresh", 15) + " " + escapeHtml(t("regenerate"));
-        againBtn.addEventListener("click", () => this.regenerate());
-        actions.appendChild(againBtn);
+        actions.appendChild(iconBtn("refresh", t("regenerate"),
+          () => this.regenerate()));
 
         const contBtn = document.createElement("button");
-        contBtn.innerHTML = icon("chevrons-right", 15) + " " + escapeHtml(t("continue_ans"));
+        contBtn.type = "button";
+        contBtn.className = "with-text";
+        contBtn.innerHTML = icon("chevrons-right", 15) + " " +
+          escapeHtml(t("continue_ans"));
         contBtn.addEventListener("click", () => this.continueLast());
         actions.appendChild(contBtn);
       }
@@ -184,16 +196,27 @@ const Chat = {
     if (this.busy) return;
     const input = document.getElementById("input");
     const text = input.value.trim();
-    if (!text) return;
+    const atts = (App.attachments || []).slice();
+    if (!text && !atts.length) return;
+    // Картинки уходят в сообщение markdown-ссылками (data-URL): в поле ввода
+    // их текст не попадает — только миниатюры над композером.
+    const parts = [];
+    if (text) parts.push(text);
+    for (const url of atts) {
+      parts.push("![" + t("attach.alt") + "](" + url + ")");
+    }
+    const content = parts.join("\n\n");
     try {
       if (!this.currentId) {
         const d = await API.post("/api/dialogs", {});
         this.currentId = d.id;
       }
       await API.post(`/api/dialogs/${this.currentId}/messages`,
-        { role: "user", content: text });
+        { role: "user", content });
       input.value = "";
       input.style.height = "";
+      App.clearAttachments();
+      App.growInput();
       await this.reload();
       const full = await this.stream("normal");
       if (full !== null) await this.afterStream(full);

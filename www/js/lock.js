@@ -2,7 +2,7 @@
    Если длина ПИН-кода известна (pin_len из /api/state), рисуем ровно
    столько кружков и отправляем код сразу после последней цифры —
    как в банковских приложениях. Иначе — фоновый режим: автоотправка
-   после паузы (минимум 3 цифры). */
+   после паузы (минимум 4 цифры). */
 "use strict";
 
 const Lock = {
@@ -13,7 +13,7 @@ const Lock = {
 
   show() {
     this.pin = "";
-    this.target = (window.App && App.state && App.state.pin_len) || 0;
+    this.target = (typeof App !== "undefined" && App.state && App.state.pin_len) || 0;
     clearTimeout(this._timer);
     document.getElementById("lock-screen").classList.remove("hidden");
     document.getElementById("app").classList.add("hidden");
@@ -53,19 +53,19 @@ const Lock = {
     if (this.target && this.pin.length >= this.target) {
       // длина известна — отправляем сразу после последней цифры
       this.submit();
-    } else if (!this.target && this.pin.length >= 3) {
+    } else if (!this.target && this.pin.length >= 4) {
       // длина неизвестна — автоотправка после паузы
       this._timer = setTimeout(() => this.submit(), 700);
     }
   },
 
   async submit() {
-    if (!this.pin || this.pin.length < 3) return;
+    if (!this.pin || this.pin.length < 4) return;
     try {
       const r = await API.post("/api/pin/verify", { pin: this.pin });
       if (r.ok) {
         this.hide();
-        if (window.App && App.onUnlock) App.onUnlock();
+        if (typeof App !== "undefined" && App.onUnlock) App.onUnlock();
       } else {
         this.pin = "";
         this.renderDots();
@@ -78,7 +78,7 @@ const Lock = {
 };
 
 (function initLockKeypad() {
-  document.querySelectorAll(".keypad button").forEach((btn) => {
+  document.querySelectorAll("#lock-screen .keypad button").forEach((btn) => {
     btn.addEventListener("click", () => Lock.key(btn.dataset.key));
   });
   // Физическая клавиатура (браузерная версия на ПК)
@@ -92,7 +92,7 @@ const Lock = {
     } else if (e.key === "Backspace") {
       Lock.key("back");
       e.preventDefault();
-    } else if (e.key === "Enter" && Lock.pin.length >= 3) {
+    } else if (e.key === "Enter" && Lock.pin.length >= 4) {
       Lock.submit();
       e.preventDefault();
     }

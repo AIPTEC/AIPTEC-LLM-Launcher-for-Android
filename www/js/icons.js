@@ -33,6 +33,7 @@ const Icons = {
   zap: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
   backspace: '<path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"/><path d="M18 9l-6 6M12 9l6 6"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  x: '<path d="M18 6L6 18M6 6l12 12"/>',
 };
 
 function icon(name, size) {

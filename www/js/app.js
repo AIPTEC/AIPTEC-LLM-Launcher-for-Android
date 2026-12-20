@@ -63,10 +63,50 @@ const App = {
     input.style.height = Math.min(input.scrollHeight + 2, maxH) + "px";
   },
 
+  /* ── Вложения сообщения ── */
+  attachments: [],
+  MAX_ATTACH: 3,
+
+  renderAttachments() {
+    const strip = this.$("attach-strip");
+    if (!strip) return;
+    strip.innerHTML = "";
+    if (!this.attachments.length) {
+      strip.classList.add("hidden");
+      return;
+    }
+    strip.classList.remove("hidden");
+    this.attachments.forEach((url, idx) => {
+      const chip = document.createElement("div");
+      chip.className = "attach-chip";
+      const img = document.createElement("img");
+      img.src = url;
+      img.alt = t("attach.alt");
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "attach-remove";
+      rm.title = t("attach.remove");
+      rm.setAttribute("aria-label", t("attach.remove"));
+      rm.innerHTML = icon("x", 12);
+      rm.addEventListener("click", () => {
+        this.attachments.splice(idx, 1);
+        this.renderAttachments();
+      });
+      chip.appendChild(img);
+      chip.appendChild(rm);
+      strip.appendChild(chip);
+    });
+  },
+
+  clearAttachments() {
+    this.attachments = [];
+    this.renderAttachments();
+  },
+
   _onKbOpen() {
     // Переписка не улетает под клавиатуру: догоняем низ после ресайза
     const go = () => {
-      if (window.Chat && typeof Chat.scrollToBottom === "function")
+      if (typeof Chat !== "undefined" && typeof Chat.scrollToBottom === "function")
         Chat.scrollToBottom();
     };
     setTimeout(() => requestAnimationFrame(go), 60);
@@ -498,42 +538,49 @@ const App = {
     // Клавиатура и видимая область
     this.initViewport();
 
-    // Прикрепление изображения (для image_edit)
+    // Прикрепление изображений (до 3 к сообщению): миниатюры над композером,
+    // в поле ввода ничего не вставляем — ссылки на картинки добавит Chat.send.
     const file = this.$("attach-file");
     this.$("btn-attach").addEventListener("click", () => file.click());
     file.addEventListener("change", async () => {
-      const f = file.files && file.files[0];
+      const files = Array.from(file.files || []);
       file.value = "";
-      if (!f) return;
-      if (f.size > 12 * 1024 * 1024) {
-        toast(t("attach.too_big"));
-        return;
-      }
-      const reader = new FileReader();
-      reader.onload = async () => {
+      for (const f of files) {
+        if (this.attachments.length >= this.MAX_ATTACH) {
+          toast(t("attach.limit", { n: this.MAX_ATTACH }));
+          break;
+        }
+        if (f.size > 12 * 1024 * 1024) {
+          toast(t("attach.too_big"));
+          continue;
+        }
         try {
-          // Сжимаем на устройстве до отправки: меньше хранилище и задел
-          // под мультимодальные модели (большие картинки жрут токены).
-          const dataUrl = await compressImage(reader.result);
+          const dataUrl = await readAndCompress(f);
           const r = await API.post("/api/upload", { data: dataUrl });
-          input.value += (input.value ? "\n" : "") +
-            "![" + t("attach.alt") + "](" + r.image_url + ")\n";
+          this.attachments.push(r.image_url);
+          this.renderAttachments();
           toast(t("attach.ok"));
         } catch (e) {
           toast(t("attach.fail", { err: e.message }));
         }
-      };
-      reader.readAsDataURL(f);
+      }
     });
 
-    // Настройки
+    // Настройки: разделы-аккордеон (открыт один за раз)
+    document.querySelectorAll(".settings-group").forEach((d) => {
+      d.addEventListener("toggle", () => {
+        if (!d.open) return;
+        document.querySelectorAll(".settings-group").forEach((o) => {
+          if (o !== d) o.open = false;
+        });
+      });
+    });
     this.$("btn-save-settings").addEventListener("click", () => Settings.save());
     this.$("btn-check-llm").addEventListener("click", () => Settings.checkLlm());
     this.$("btn-check-tools").addEventListener("click", () => Settings.checkTools());
     this.$("set-search-provider").addEventListener("change",
       () => Settings.updateProviderFields());
-    this.$("btn-pin-save").addEventListener("click", () => Settings.savePin());
-    this.$("btn-pin-remove").addEventListener("click", () => Settings.removePin());
+    Settings.initPinPad();
     document.querySelectorAll('input[name="theme"]').forEach((r) => {
       r.addEventListener("change", () => {
         if (r.checked) {
@@ -550,9 +597,6 @@ const App = {
     this.$("setup-connect").addEventListener("click", () => this.connectServer());
     this.$("setup-url").addEventListener("keydown", (e) => {
       if (e.key === "Enter") this.connectServer();
-    });
-    this.$("btn-change-server").addEventListener("click", () => {
-      location.href = "https://localhost/?setup=1";
     });
 
     // Память: добавление
@@ -637,9 +681,20 @@ const Memory = {
 
 /* Сжатие картинки на устройстве: макс. сторона 1600px, JPEG.
    При любой проблеме возвращаем исходник — загрузка не должна ломаться. */
+function readAndCompress(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(compressImage(reader.result));
+    reader.onerror = () => reject(new Error("read failed"));
+    reader.readAsDataURL(file);
+  });
+}
+
+/* Сжатие картинки на устройстве: 1280px по длинной стороне, JPEG 82%.
+   Так три вложения на сообщение весят сотни КБ, а не десятки МБ. */
 function compressImage(dataUrl, maxSide, quality) {
-  maxSide = maxSide || 1600;
-  quality = quality || 0.85;
+  maxSide = maxSide || 1280;
+  quality = quality || 0.82;
   return new Promise((resolve) => {
     try {
       const img = new Image();

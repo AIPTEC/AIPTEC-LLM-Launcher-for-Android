@@ -101,12 +101,13 @@
         </div>
       </header>
       <div id="messages"></div>
+      <div id="attach-strip" class="hidden"></div>
       <div id="composer">
         <textarea id="input" rows="1"
           data-i18n-ph="composer.placeholder"
           placeholder="Напиши сообщение… (Enter — отправить, Shift+Enter — новая строка)"></textarea>
         <button id="btn-attach" data-i18n-title="attach" title="Прикрепить изображение"><span data-icon="paperclip"></span></button>
-        <input id="attach-file" type="file" accept="image/*" class="hidden">
+        <input id="attach-file" type="file" accept="image/*" multiple class="hidden">
         <button id="btn-mic" class="hidden" data-i18n-title="mic" title="Голосовой ввод"><span data-icon="mic"></span></button>
         <button id="btn-send" data-i18n-title="send" title="Отправить"><span data-icon="arrow-up"></span></button>
       </div>
@@ -119,142 +120,167 @@
         <h2 data-i18n="nav.settings">Настройки</h2>
       </header>
       <div class="view-body">
-        <fieldset>
-          <legend data-i18n="settings.lang_legend">Язык интерфейса</legend>
-          <select id="set-lang">
-            <option value="auto" data-i18n="lang.auto">Как в системе</option>
-            <option value="en">English</option>
-            <option value="ru">Русский</option>
-          </select>
-          <p class="hint" data-i18n="settings.lang_hint">Язык берётся из настроек системы. Можно выбрать вручную — применится сразу.</p>
-        </fieldset>
 
-        <fieldset>
-          <legend data-i18n="settings.intro_legend">Инструкция</legend>
-          <label><input id="set-show-intro" type="checkbox"> <span data-i18n="settings.show_intro">Показывать краткую инструкцию при запуске</span></label>
-          <p class="hint" data-i18n="settings.intro_hint">Инструкция также открывается кнопкой «Инструкция» в меню.</p>
-        </fieldset>
-
-        <fieldset>
-          <legend data-i18n="settings.theme">Тема оформления</legend>
-          <label class="theme-opt"><input type="radio" name="theme" value="system"> <span data-i18n="theme.system">Системная</span></label>
-          <label class="theme-opt"><input type="radio" name="theme" value="dark"> <span data-i18n="theme.dark">Тёмная</span></label>
-          <label class="theme-opt"><input type="radio" name="theme" value="light"> <span data-i18n="theme.light">Светлая</span></label>
-          <label class="theme-opt"><input type="radio" name="theme" value="gray"> <span data-i18n="theme.gray">Серая</span></label>
-        </fieldset>
-
-        <fieldset id="native-server-block" class="hidden">
-          <legend data-i18n="setup.legend">Сервер приложения</legend>
-          <p class="hint" data-i18n="setup.server_hint">Приложение работает через сервер на компьютере. Можно сменить адрес, если сервер переехал.</p>
-          <button id="btn-change-server" class="btn-secondary" data-i18n="setup.change">Сменить адрес сервера</button>
-        </fieldset>
-
-        <fieldset>
-          <legend data-i18n="settings.llm_legend">Подключение к LLM (OpenAI-compatible)</legend>
-          <label><span data-i18n="settings.endpoint">Endpoint (base URL, с /v1 на конце, если нужно)</span>
-            <input id="set-base-url" type="text" placeholder="http://192.168.1.50:1234/v1">
-          </label>
-          <label><span data-i18n="settings.apikey">API-ключ (можно пустой)</span>
-            <input id="set-api-key" type="password" placeholder="sk-…" autocomplete="off">
-          </label>
-          <label><span data-i18n="settings.model">Модель</span>
-            <input id="set-model" type="text" data-i18n-ph="settings.model_ph" placeholder="например: gpt-oss-20b / llama-3.1-8b">
-          </label>
-          <label><span data-i18n="settings.maxctx">Максимальный контекст (токенов)</span>
-            <input id="set-max-context" type="number" min="1024" max="32768" step="1024">
-          </label>
-          <p class="hint" data-i18n="settings.maxctx_hint">Для обычных диалогов рекомендуется 8192 — быстро и хватает с запасом. Максимум 32768: слишком большой контекст заметно замедляет ответы.</p>
-          <button id="btn-check-llm" class="btn-secondary" data-i18n="settings.check_llm">Проверить соединение</button>
-          <span id="llm-check-result" class="check-result"></span>
-        </fieldset>
-
-        <fieldset>
-          <legend data-i18n="settings.profile_legend">Профиль пользователя (для системы)</legend>
-          <label><span data-i18n="settings.name">Имя</span> <input id="set-name" type="text"></label>
-          <label><span data-i18n="settings.occupation">Род занятий</span> <input id="set-occupation" type="text"></label>
-        </fieldset>
-
-        <fieldset>
-          <legend data-i18n="settings.summ_legend">Суммаризация длинных диалогов</legend>
-          <label><span data-i18n="settings.threshold">Порог (доля контекста, 0.1–0.9)</span>
-            <input id="set-threshold" type="number" min="0.1" max="0.9" step="0.05">
-          </label>
-          <p class="hint" data-i18n="settings.summ_hint">Когда длина диалога превысит порог, старая часть автоматически сжимается в резюме. Это защищено от сбоев: если приложение закрыться во время сжатия, суммаризация повторится.</p>
-        </fieldset>
-
-        <fieldset>
-          <legend data-i18n="settings.tools_legend">Инструменты</legend>
-          <p class="hint" data-i18n="settings.tools_hint">Пустые endpoint'ы наследуют основной LLM. Кнопка «Проверить» у каждого инструмента покажет доступность.</p>
-
-          <div class="tool-block">
-            <label class="tool-enabled">
-              <input id="set-igen-enabled" type="checkbox" checked> <span data-i18n="tool.igen">Генерация изображений</span>
-            </label>
-            <label><span data-i18n="settings.endpoint_short">Endpoint</span> <input id="set-igen-base" type="text" data-i18n-ph="settings.inherit" placeholder="наследуется от LLM"></label>
-            <label><span data-i18n="settings.key_short">Ключ</span> <input id="set-igen-key" type="password" autocomplete="off"></label>
-            <label><span data-i18n="settings.model">Модель</span> <input id="set-igen-model" type="text"></label>
-          </div>
-
-          <div class="tool-block">
-            <label class="tool-enabled">
-              <input id="set-iedit-enabled" type="checkbox" checked> <span data-i18n="tool.iedit">Редактирование изображений</span>
-            </label>
-            <label><span data-i18n="settings.endpoint_short">Endpoint</span> <input id="set-iedit-base" type="text" data-i18n-ph="settings.inherit" placeholder="наследуется от LLM"></label>
-            <label><span data-i18n="settings.key_short">Ключ</span> <input id="set-iedit-key" type="password" autocomplete="off"></label>
-            <label><span data-i18n="settings.model">Модель</span> <input id="set-iedit-model" type="text"></label>
-          </div>
-
-          <div class="tool-block">
-            <label class="tool-enabled">
-              <input id="set-search-enabled" type="checkbox" checked> <span data-i18n="tool.websearch">Web-search (поиск в интернете)</span>
-            </label>
-            <label><span data-i18n="settings.provider">Провайдер</span>
-              <select id="set-search-provider">
-                <option value="ddg" data-i18n="tool.ddg">DuckDuckGo (без ключа)</option>
-                <option value="searxng" data-i18n="tool.searxng">SearXNG (свой сервер)</option>
-                <option value="brave" data-i18n="tool.brave">Brave API (нужен ключ)</option>
+        <details class="settings-group" open>
+          <summary><span data-i18n="settings.cat_basic">Основное</span><span class="sg-hint" data-i18n="settings.cat_basic_hint">язык, тема, подсказка при запуске</span></summary>
+          <div class="sg-body">
+            <fieldset>
+              <legend data-i18n="settings.lang_legend">Язык интерфейса</legend>
+              <select id="set-lang">
+                <option value="auto" data-i18n="lang.auto">Как в системе</option>
+                <option value="en">English</option>
+                <option value="ru">Русский</option>
               </select>
-            </label>
-            <label id="lbl-searxng" class="hidden"><span data-i18n="tool.searxng_url">URL SearXNG</span>
-              <input id="set-searxng-url" type="text" placeholder="http://localhost:8888">
-            </label>
-            <label id="lbl-brave" class="hidden"><span data-i18n="tool.brave_key">Brave key</span>
-              <input id="set-brave-key" type="password" autocomplete="off">
-            </label>
+              <p class="hint" data-i18n="settings.lang_hint">Язык берётся из настроек системы. Можно выбрать вручную — применится сразу.</p>
+            </fieldset>
+            <fieldset>
+              <legend data-i18n="settings.theme">Тема оформления</legend>
+              <label class="theme-opt"><input type="radio" name="theme" value="system"> <span data-i18n="theme.system">Системная</span></label>
+              <label class="theme-opt"><input type="radio" name="theme" value="dark"> <span data-i18n="theme.dark">Тёмная</span></label>
+              <label class="theme-opt"><input type="radio" name="theme" value="light"> <span data-i18n="theme.light">Светлая</span></label>
+              <label class="theme-opt"><input type="radio" name="theme" value="gray"> <span data-i18n="theme.gray">Серая</span></label>
+            </fieldset>
+            <fieldset>
+              <legend data-i18n="settings.intro_legend">Инструкция</legend>
+              <label><input id="set-show-intro" type="checkbox"> <span data-i18n="settings.show_intro">Показывать краткую инструкцию при запуске</span></label>
+              <p class="hint" data-i18n="settings.intro_hint">Инструкция также открывается кнопкой «Инструкция» в меню.</p>
+            </fieldset>
           </div>
+        </details>
 
-          <button id="btn-check-tools" class="btn-secondary" data-i18n="settings.check_tools">Проверить инструменты</button>
-          <div id="tools-check-result" class="check-result"></div>
-        </fieldset>
-
-        <fieldset>
-          <legend data-i18n="settings.tts_legend">Озвучка ответов (TTS)</legend>
-          <label><span data-i18n="settings.tts_engine">Движок</span>
-            <select id="set-tts-engine">
-              <option value="api" data-i18n="tts.api">Через API (/audio/speech)</option>
-              <option value="local" data-i18n="tts.local">Локальный (голоса системы)</option>
-            </select>
-          </label>
-          <label><span data-i18n="settings.tts_model">Модель TTS</span> <input id="set-tts-model" type="text" placeholder="tts-1"></label>
-          <label><span data-i18n="settings.tts_voice">Голос</span> <input id="set-tts-voice" type="text" placeholder="alloy"></label>
-        </fieldset>
-
-        <fieldset>
-          <legend data-i18n="settings.pin_legend">Безопасность (ПИН-код)</legend>
-          <p class="hint" data-i18n="settings.pin_hint">ПИН от 3 до 8 цифр — защита интерфейса при открытии приложения. Хранится в виде хеша. Запомни длину: на экране входа будет ровно столько кружков.</p>
-          <div id="pin-current-block" class="hidden">
-            <label><span data-i18n="pin.current">Текущий ПИН</span> <input id="set-pin-current" type="password"
-              inputmode="numeric" maxlength="8" autocomplete="off"></label>
+        <details class="settings-group" open>
+          <summary><span data-i18n="settings.cat_llm">Подключение к LLM</span><span class="sg-hint" data-i18n="settings.cat_llm_hint">endpoint, ключ, модель, контекст</span></summary>
+          <div class="sg-body">
+            <fieldset>
+              <legend data-i18n="settings.llm_legend">Подключение к LLM (OpenAI-compatible)</legend>
+              <label><span data-i18n="settings.endpoint">Endpoint (base URL, с /v1 на конце, если нужно)</span>
+                <input id="set-base-url" type="text" placeholder="http://192.168.1.50:1234/v1">
+              </label>
+              <label><span data-i18n="settings.apikey">API-ключ (можно пустой)</span>
+                <input id="set-api-key" type="password" placeholder="sk-…" autocomplete="off">
+              </label>
+              <label><span data-i18n="settings.model">Модель</span>
+                <input id="set-model" type="text" data-i18n-ph="settings.model_ph" placeholder="например: gpt-oss-20b / llama-3.1-8b">
+              </label>
+              <label><span data-i18n="settings.maxctx">Максимальный контекст (токенов)</span>
+                <input id="set-max-context" type="number" min="1024" max="32768" step="1024">
+              </label>
+              <p class="hint" data-i18n="settings.maxctx_hint">Для обычных диалогов рекомендуется 8192 — быстро и хватает с запасом. Максимум 32768: слишком большой контекст заметно замедляет ответы.</p>
+              <button id="btn-check-llm" class="btn-secondary" data-i18n="settings.check_llm">Проверить соединение</button>
+              <span id="llm-check-result" class="check-result"></span>
+            </fieldset>
           </div>
-          <label><span data-i18n="pin.new">Новый ПИН</span> <input id="set-pin-new" type="password"
-            inputmode="numeric" maxlength="8" autocomplete="off"></label>
-          <label><span data-i18n="pin.confirm">Повтори новый ПИН</span> <input id="set-pin-confirm" type="password"
-            inputmode="numeric" maxlength="8" autocomplete="off"></label>
-          <div class="btn-row">
-            <button id="btn-pin-save" class="btn-secondary" data-i18n="pin.save">Сохранить ПИН</button>
-            <button id="btn-pin-remove" class="btn-danger hidden" data-i18n="pin.remove">Удалить ПИН</button>
+        </details>
+
+        <details class="settings-group">
+          <summary><span data-i18n="settings.cat_chat">Чат и память</span><span class="sg-hint" data-i18n="settings.cat_chat_hint">профиль и сжатие длинных диалогов</span></summary>
+          <div class="sg-body">
+            <fieldset>
+              <legend data-i18n="settings.profile_legend">Профиль пользователя (для системы)</legend>
+              <label><span data-i18n="settings.name">Имя</span> <input id="set-name" type="text"></label>
+              <label><span data-i18n="settings.occupation">Род занятий</span> <input id="set-occupation" type="text"></label>
+            </fieldset>
+            <fieldset>
+              <legend data-i18n="settings.summ_legend">Суммаризация длинных диалогов</legend>
+              <label><span data-i18n="settings.threshold">Порог (доля контекста, 0.1–0.9)</span>
+                <input id="set-threshold" type="number" min="0.1" max="0.9" step="0.05">
+              </label>
+              <p class="hint" data-i18n="settings.summ_hint">Когда длина диалога превысит порог, старая часть автоматически сжимается в резюме. Это защищено от сбоев: если приложение закроется во время сжатия, суммаризация повторится.</p>
+            </fieldset>
           </div>
-        </fieldset>
+        </details>
+
+        <details class="settings-group">
+          <summary><span data-i18n="settings.cat_tools">Инструменты</span><span class="sg-hint" data-i18n="settings.cat_tools_hint">картинки и поиск в интернете</span></summary>
+          <div class="sg-body">
+            <fieldset>
+              <legend data-i18n="settings.tools_legend">Инструменты</legend>
+              <p class="hint" data-i18n="settings.tools_hint">Пустые endpoint'ы наследуют основной LLM. Кнопка «Проверить» у каждого инструмента покажет доступность.</p>
+
+              <div class="tool-block">
+                <label class="tool-enabled">
+                  <input id="set-igen-enabled" type="checkbox" checked> <span data-i18n="tool.igen">Генерация изображений</span>
+                </label>
+                <label><span data-i18n="settings.endpoint_short">Endpoint</span> <input id="set-igen-base" type="text" data-i18n-ph="settings.inherit" placeholder="наследуется от LLM"></label>
+                <label><span data-i18n="settings.key_short">Ключ</span> <input id="set-igen-key" type="password" autocomplete="off"></label>
+                <label><span data-i18n="settings.model">Модель</span> <input id="set-igen-model" type="text"></label>
+              </div>
+
+              <div class="tool-block">
+                <label class="tool-enabled">
+                  <input id="set-iedit-enabled" type="checkbox" checked> <span data-i18n="tool.iedit">Редактирование изображений</span>
+                </label>
+                <label><span data-i18n="settings.endpoint_short">Endpoint</span> <input id="set-iedit-base" type="text" data-i18n-ph="settings.inherit" placeholder="наследуется от LLM"></label>
+                <label><span data-i18n="settings.key_short">Ключ</span> <input id="set-iedit-key" type="password" autocomplete="off"></label>
+                <label><span data-i18n="settings.model">Модель</span> <input id="set-iedit-model" type="text"></label>
+              </div>
+
+              <div class="tool-block">
+                <label class="tool-enabled">
+                  <input id="set-search-enabled" type="checkbox" checked> <span data-i18n="tool.websearch">Web-search (поиск в интернете)</span>
+                </label>
+                <label><span data-i18n="settings.provider">Провайдер</span>
+                  <select id="set-search-provider">
+                    <option value="ddg" data-i18n="tool.ddg">DuckDuckGo (без ключа)</option>
+                    <option value="searxng" data-i18n="tool.searxng">SearXNG (свой сервер)</option>
+                    <option value="brave" data-i18n="tool.brave">Brave API (нужен ключ)</option>
+                  </select>
+                </label>
+                <label id="lbl-searxng" class="hidden"><span data-i18n="tool.searxng_url">URL SearXNG</span>
+                  <input id="set-searxng-url" type="text" placeholder="http://localhost:8888">
+                </label>
+                <label id="lbl-brave" class="hidden"><span data-i18n="tool.brave_key">Brave key</span>
+                  <input id="set-brave-key" type="password" autocomplete="off">
+                </label>
+              </div>
+
+              <button id="btn-check-tools" class="btn-secondary" data-i18n="settings.check_tools">Проверить инструменты</button>
+              <div id="tools-check-result" class="check-result"></div>
+            </fieldset>
+          </div>
+        </details>
+
+        <details class="settings-group">
+          <summary><span data-i18n="settings.cat_voice">Озвучка ответов</span><span class="sg-hint" data-i18n="settings.cat_voice_hint">TTS</span></summary>
+          <div class="sg-body">
+            <fieldset>
+              <legend data-i18n="settings.tts_legend">Озвучка ответов (TTS)</legend>
+              <label><span data-i18n="settings.tts_engine">Движок</span>
+                <select id="set-tts-engine">
+                  <option value="api" data-i18n="tts.api">Через API (/audio/speech)</option>
+                  <option value="local" data-i18n="tts.local">Локальный (голоса системы)</option>
+                </select>
+              </label>
+              <label><span data-i18n="settings.tts_model">Модель TTS</span> <input id="set-tts-model" type="text" placeholder="tts-1"></label>
+              <label><span data-i18n="settings.tts_voice">Голос</span> <input id="set-tts-voice" type="text" placeholder="alloy"></label>
+            </fieldset>
+          </div>
+        </details>
+
+        <details class="settings-group">
+          <summary><span data-i18n="settings.cat_pin">Безопасность</span><span class="sg-hint" data-i18n="settings.cat_pin_hint">ПИН-код</span></summary>
+          <div class="sg-body">
+            <fieldset class="pin-setup">
+              <legend data-i18n="settings.pin_legend">Безопасность (ПИН-код)</legend>
+              <p class="hint" data-i18n="settings.pin_hint">ПИН от 4 до 8 цифр — защита интерфейса при открытии приложения. Задаётся и вводится на экранной клавиатуре, хранится в виде хеша. Запомни длину: на экране входа будет ровно столько кружков.</p>
+              <div id="set-pin-hint" class="lock-hint pin-hint">Придумай новый ПИН — от 4 до 8 цифр</div>
+              <div id="set-pin-dots" class="lock-dots pin-dots"></div>
+              <div id="set-pin-error" class="lock-error"></div>
+              <div id="set-pin-keypad" class="keypad pin-keypad">
+                <button type="button" data-pin="1">1</button><button type="button" data-pin="2">2</button><button type="button" data-pin="3">3</button>
+                <button type="button" data-pin="4">4</button><button type="button" data-pin="5">5</button><button type="button" data-pin="6">6</button>
+                <button type="button" data-pin="7">7</button><button type="button" data-pin="8">8</button><button type="button" data-pin="9">9</button>
+                <span class="key-empty" aria-hidden="true"></span>
+                <button type="button" data-pin="0">0</button>
+                <button type="button" data-pin="back" class="key-fn" data-i18n-title="key.backspace" title="Удалить"><span data-icon="backspace" data-icon-size="22"></span></button>
+              </div>
+              <div class="btn-row pin-actions">
+                <button id="btn-pin-save" class="btn-primary" data-i18n="pin.next">Далее</button>
+                <button id="btn-pin-remove" class="btn-danger hidden" data-i18n="pin.remove">Удалить ПИН</button>
+              </div>
+            </fieldset>
+          </div>
+        </details>
 
         <div class="btn-row sticky-save">
           <button id="btn-save-settings" class="btn-primary" data-i18n="settings.save">Сохранить настройки</button>

@@ -46,13 +46,8 @@ const Settings = {
     this.$("set-tts-model").value = s.tts.model || "tts-1";
     this.$("set-tts-voice").value = s.tts.voice || "alloy";
 
-    // ПИН-блок
-    const hasPin = App.state.has_pin;
-    this.$("pin-current-block").classList.toggle("hidden", !hasPin);
-    this.$("btn-pin-remove").classList.toggle("hidden", !hasPin);
-    this.$("set-pin-new").value = "";
-    this.$("set-pin-confirm").value = "";
-    this.$("set-pin-current").value = "";
+    // ПИН-блок: экранная клавиатура, старт с текущего ПИН (если он задан)
+    this.pinReset();
   },
 
   updateProviderFields() {
@@ -159,51 +154,154 @@ const Settings = {
     }
   },
 
-  async savePin() {
-    const cur = this.$("set-pin-current").value;
-    const np = this.$("set-pin-new").value;
-    const cf = this.$("set-pin-confirm").value;
-    if (!/^\d{3,8}$/.test(np)) {
-      toast(t("pin.range"));
+  /* ── ПИН-код на экранной клавиатуре (как на экране входа) ──
+     Шаги: текущий ПИН (если задан) → новый ПИН → повтор → сохранение.
+     Длина 4–8 цифр, поэтому подтверждение — кнопка «Далее/Сохранить». */
+  pinState: { step: "new", pin: "", draft: "", current: "" },
+
+  initPinPad() {
+    const pad = this.$("set-pin-keypad");
+    if (!pad) return;
+    pad.querySelectorAll("button[data-pin]").forEach((b) => {
+      b.addEventListener("click", () => this.pinKey(b.dataset.pin));
+    });
+    this.$("btn-pin-save").addEventListener("click", () => this.pinNext());
+    this.$("btn-pin-remove").addEventListener("click", () => this.pinRemoveSubmit());
+    // Физическая клавиатура (ПК-браузер), пока открыты настройки
+    document.addEventListener("keydown", (e) => {
+      const view = this.$("view-settings");
+      if (!view || view.classList.contains("hidden")) return;
+      const a = document.activeElement;
+      if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (/^[0-9]$/.test(e.key)) { this.pinKey(e.key); e.preventDefault(); }
+      else if (e.key === "Backspace") { this.pinKey("back"); e.preventDefault(); }
+      else if (e.key === "Enter") { this.pinNext(); e.preventDefault(); }
+    });
+  },
+
+  pinReset() {
+    const hasPin = !!(typeof App !== "undefined" && App.state && App.state.has_pin);
+    this.pinState = { step: hasPin ? "current" : "new", pin: "", draft: "", current: "" };
+    const err = this.$("set-pin-error");
+    if (err) err.textContent = "";
+    this.pinRender();
+  },
+
+  pinKey(k) {
+    const st = this.pinState;
+    if (k === "back") {
+      st.pin = st.pin.slice(0, -1);
+    } else if (/^[0-9]$/.test(k) && st.pin.length < 8) {
+      st.pin += k;
+      this.$("set-pin-error").textContent = "";
+    } else {
       return;
     }
-    if (np !== cf) {
-      toast(t("pin.mismatch"));
-      return;
-    }
-    try {
-      const r = await API.post("/api/pin/set", { pin: np, current: cur || null });
-      if (r.ok) {
-        App.state.has_pin = true;
-        App.state.pin_len = np.length;
-        toast(t("pin.saved"));
-        this.load();
-      } else {
-        toast(r.message || t("pin.fail"));
-      }
-    } catch (e) {
-      toast(e.message);
+    this.pinRender();
+  },
+
+  pinRender() {
+    const st = this.pinState;
+    const hasPin = !!(typeof App !== "undefined" && App.state && App.state.has_pin);
+    const hints = {
+      current: t("pin.step_current"),
+      new: t("pin.step_new"),
+      confirm: t("pin.step_confirm"),
+    };
+    this.$("set-pin-hint").textContent = hints[st.step] || "";
+    const save = this.$("btn-pin-save");
+    save.textContent = st.step === "confirm" ? t("pin.save") : t("pin.next");
+    save.disabled = st.pin.length < 4;
+    const rm = this.$("btn-pin-remove");
+    rm.classList.toggle("hidden", !(hasPin && st.step === "current"));
+    rm.disabled = st.pin.length < 4;
+    const box = this.$("set-pin-dots");
+    box.innerHTML = "";
+    const count = Math.max(4, st.pin.length);
+    for (let i = 0; i < count; i++) {
+      const d = document.createElement("div");
+      d.className = "dot" + (i < st.pin.length ? " filled" : "");
+      box.appendChild(d);
     }
   },
 
-  async removePin() {
-    const cur = this.$("set-pin-current").value;
-    if (!cur) {
-      toast(t("pin.need_current"));
+  async pinNext() {
+    const st = this.pinState;
+    const err = this.$("set-pin-error");
+    if (st.pin.length < 4 || st.pin.length > 8) {
+      err.textContent = t("pin.range");
+      return;
+    }
+    if (st.step === "current") {
+      try {
+        const r = await API.post("/api/pin/verify", { pin: st.pin });
+        if (!r.ok) {
+          err.textContent = t("pin.wrong_current");
+          st.pin = "";
+          this.pinRender();
+          return;
+        }
+      } catch (e) {
+        err.textContent = e.message;
+        return;
+      }
+      st.current = st.pin;
+      st.pin = "";
+      st.step = "new";
+      err.textContent = "";
+      this.pinRender();
+      return;
+    }
+    if (st.step === "new") {
+      st.draft = st.pin;
+      st.pin = "";
+      st.step = "confirm";
+      err.textContent = "";
+      this.pinRender();
+      return;
+    }
+    if (st.pin !== st.draft) {
+      err.textContent = t("pin.mismatch");
+      st.pin = "";
+      st.draft = "";
+      st.step = "new";
+      this.pinRender();
       return;
     }
     try {
-      const r = await API.post("/api/pin/remove", { current: cur });
+      const r = await API.post("/api/pin/set", { pin: st.pin, current: st.current || null });
+      if (r.ok) {
+        App.state.has_pin = true;
+        App.state.pin_len = st.pin.length;
+        toast(t("pin.saved"));
+        await this.load();
+        this.pinReset();
+      } else {
+        err.textContent = r.message || t("pin.fail");
+      }
+    } catch (e) {
+      err.textContent = e.message;
+    }
+  },
+
+  async pinRemoveSubmit() {
+    const st = this.pinState;
+    const err = this.$("set-pin-error");
+    if (st.step !== "current" || st.pin.length < 4) return;
+    try {
+      const r = await API.post("/api/pin/remove", { current: st.pin });
       if (r.ok) {
         App.state.has_pin = false;
         App.state.pin_len = null;
         toast(t("pin.removed"));
-        this.load();
+        await this.load();
+        this.pinReset();
       } else {
-        toast(r.message || t("pin.fail"));
+        err.textContent = r.message || t("pin.fail");
       }
     } catch (e) {
-      toast(e.message);
+      err.textContent = e.message;
     }
   },
 };

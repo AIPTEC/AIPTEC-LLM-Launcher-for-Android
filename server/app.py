@@ -218,7 +218,7 @@ def pin_state():
 
 
 def set_pin(pin, current=None, lang="ru"):
-    if not re.fullmatch(r"\d{3,8}", pin):
+    if not re.fullmatch(r"\d{4,8}", pin):
         return False, ST(lang, "pin_range")
     s = get_settings()
     if s.get("pin_hash"):
@@ -320,7 +320,7 @@ def tool_available(s, name):
 
 SERVER_TXT = {
     "ru": {
-        "pin_range": "ПИН-код: от 3 до 8 цифр",
+        "pin_range": "ПИН-код: от 4 до 8 цифр",
         "pin_wrong_current": "Неверный текущий ПИН-код",
         "pin_wrong": "Неверный ПИН-код",
         "untitled": "Без названия",
@@ -389,7 +389,7 @@ SERVER_TXT = {
         "internal_error_short": "внутренняя ошибка: ",
     },
     "en": {
-        "pin_range": "PIN: 3 to 8 digits",
+        "pin_range": "PIN: 4 to 8 digits",
         "pin_wrong_current": "Wrong current PIN",
         "pin_wrong": "Wrong PIN",
         "untitled": "Untitled",

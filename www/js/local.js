@@ -8,7 +8,7 @@
 
 const LTXT = {
   ru: {
-    pin_range: "ПИН-код: от 3 до 8 цифр",
+    pin_range: "ПИН-код: от 4 до 8 цифр",
     pin_wrong_current: "Неверный текущий ПИН-код",
     pin_wrong: "Неверный ПИН-код",
     untitled: "Без названия",
@@ -77,7 +77,7 @@ const LTXT = {
     image_placeholder: "[изображение]",
   },
   en: {
-    pin_range: "PIN: 3 to 8 digits",
+    pin_range: "PIN: 4 to 8 digits",
     pin_wrong_current: "Wrong current PIN",
     pin_wrong: "Wrong PIN",
     untitled: "Untitled",
@@ -556,7 +556,7 @@ const LocalAPI = {
   async rPinSet(ctx) {
     const lang = ctx.lang;
     const pin = String(ctx.body.pin || "");
-    if (!/^\d{3,8}$/.test(pin))
+    if (!/^\d{4,8}$/.test(pin))
       return this._json(400, { ok: false, message: LT(lang, "pin_range") });
     const stored = (await Store.getSettings()) || {};
     if (stored.pin_hash) {
