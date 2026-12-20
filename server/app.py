@@ -1775,13 +1775,27 @@ def tool_check(handler, s):
     return json_resp(handler, 200, out)
 
 
-def _audio_from_polza(obj, lang):
-    """JSON-ответ TTS/медиа → dict {buf, ct} | {pending} | {error}."""
-    obj = obj or {}
+def _provider_err_msg(obj, code):
+    msg = ""
+    if isinstance(obj, dict):
+        e = obj.get("error")
+        if isinstance(e, dict):
+            msg = e.get("message") or e.get("code") or ""
+        elif isinstance(e, str):
+            msg = e
+        msg = msg or obj.get("message") or obj.get("detail") or ""
+    elif isinstance(obj, str):
+        msg = " ".join(obj.split())[:300]
+    return f"HTTP {code}" + (": " + msg if msg else "")
+
+
+def _audio_from_json(obj, lang):
+    """JSON-ответ TTS (audio/speech или media) → dict {buf, ct} | {pending} | {error}."""
+    obj = obj if isinstance(obj, dict) else {}
+    import base64
     audio = obj.get("audio") or obj.get("b64_json")
     if not audio and isinstance(obj.get("data"), dict):
-        audio = obj["data"].get("audio") or obj["data"].get("b64_json")
-    import base64
+        audio = obj["data"].get("audio") or obj["data"].get("b64_json") or obj["data"].get("b64")
     if isinstance(audio, str) and audio:
         m = re.match(r"^data:(audio/[\w.+-]+);base64,(.*)$", audio, re.I | re.S)
         if m:
@@ -1789,10 +1803,49 @@ def _audio_from_polza(obj, lang):
         mime = (obj.get("contentType") or obj.get("content_type")
                 or (obj.get("data") or {}).get("contentType") or "audio/mpeg")
         return {"buf": base64.b64decode(audio), "ct": mime}
+    url = obj.get("url") or (obj.get("data") or {}).get("url") if isinstance(obj.get("data"), dict) else obj.get("url")
+    if isinstance(url, str) and url:
+        return {"url": url}
     st = str(obj.get("status") or "").lower()
     if obj.get("id") and st in ("", "pending", "processing", "queued"):
         return {"pending": obj["id"]}
-    return {"error": ST(lang, "tts_empty")}
+    return {"error": _provider_err_msg(obj, 200)}
+
+
+def _tts_model_candidates(model, polza):
+    out = [model]
+    m = str(model or "")
+    if "/" not in m:
+        if re.match(r"(?i)^(gemini|veo|lyria)", m):
+            out.append("google/" + m)
+        if re.match(r"(?i)^(tts|gpt|whisper|dall)", m):
+            out.append("openai/" + m)
+        if re.match(r"(?i)^(elevenlabs|text-to-speech)", m):
+            out.append("elevenlabs/" + m)
+    seen, res = set(), []
+    for x in out:
+        if x and x not in seen:
+            seen.add(x)
+            res.append(x)
+    return res
+
+
+def _audio_bytes_from_result(r):
+    """Результат _audio_from_json {url|buf|pending|error} → (bytes, ctype) | error str."""
+    if r.get("error"):
+        return None, r["error"]
+    if r.get("buf") is not None:
+        return r["buf"], r.get("ct") or "audio/mpeg"
+    if r.get("url"):
+        try:
+            with urllib.request.urlopen(r["url"], timeout=120) as rr:
+                ct = rr.headers.get("Content-Type", "audio/mpeg").split(";")[0]
+                if ct.startswith("application/"):
+                    ct = "audio/mpeg"
+                return rr.read(), ct
+        except Exception as e:
+            return None, upstream_error_text(e)
+    return None, "empty"
 
 
 def handle_tts(handler, body, s):
@@ -1804,83 +1857,169 @@ def handle_tts(handler, body, s):
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = auth_header(key)
-    base_payload = {"model": s["tts"].get("model") or "tts-1",
-                    "input": body.get("text", "")}
-    voice = str(s["tts"].get("voice") or "").strip()
-    url = base.rstrip("/") + "/audio/speech"
+    text = body.get("text", "")
+    polza = _is_polza(base)
+    v1 = _api_v1(base.rstrip("/"))
+    cfg = {"api_key": key, "base_url": base}
+    voices = []
+    sv = str(s["tts"].get("voice") or "").strip()
+    if sv:
+        voices.append(sv)
+    voices.append("")
+    models = _tts_model_candidates(str(s["tts"].get("model") or "tts-1").strip(), polza)
+    errors = []
 
-    def post(payload):
+    def post_json(url, payload, timeout=120):
         req = urllib.request.Request(url, data=json.dumps(payload).encode(),
                                      headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=120) as resp:
-                return (resp.status, resp.headers.get("Content-Type", ""),
-                        resp.read())
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status, resp.headers.get("Content-Type", ""), resp.read()
         except urllib.error.HTTPError as e:
-            return (e.code, e.headers.get("Content-Type", ""), e.read())
+            return e.code, e.headers.get("Content-Type", ""), e.read()
         except Exception as e:
-            return (None, "", str(e).encode())
+            return None, "", str(e).encode()
 
-    payload = dict(base_payload)
-    if voice:
-        payload["voice"] = voice
-    code, ctype, raw = post(payload)
-    # Голос не из семейства модели: 4xx с упоминанием voice → пробуем без него
-    if code and 400 <= code < 600 and voice and b"voice" in raw.lower():
-        code, ctype, raw = post(base_payload)
-    if code is None:
-        return json_resp(handler, 502, {"error": "TTS: " + raw.decode("utf-8", "replace")})
-    if not (200 <= code < 300):
-        detail = raw.decode("utf-8", "replace")[:500]
-        try:
-            j = json.loads(detail)
-            detail = (j.get("error") or {}).get("message") or detail
-        except Exception:
-            pass
-        return json_resp(handler, 502, {"error": f"TTS: HTTP {code}: {detail}"})
-
-    ct_low = (ctype or "").lower()
-    if "json" in ct_low:
-        obj = None
-        try:
-            obj = json.loads(raw.decode("utf-8", "replace"))
-        except Exception:
-            obj = None
-        res = _audio_from_polza(obj, lang)
-        if res.get("pending"):
-            # задача в Media API: опрос статуса
-            cfg = {"api_key": key}
-            p = _media_poll_py(cfg, base, res["pending"], lang)
-            if p.get("error"):
-                return json_resp(handler, 502, {"error": "TTS: " + str(p["error"])})
-            url2 = None
-            if p.get("found") and p["found"][0] == "url":
-                url2 = p["found"][1]
-            if url2:
+    # 1) dedicated /audio/speech: модель × голос
+    speech_url = base.rstrip("/") + "/audio/speech"
+    for model in models:
+        for voice in voices:
+            payload = {"model": model, "input": text}
+            if voice:
+                payload["voice"] = voice
+            code, ctype, raw = post_json(speech_url, payload)
+            if code is None:
+                errors.append("audio/speech: " + raw.decode("utf-8", "replace")[:200])
+                continue
+            if not (200 <= code < 300):
+                detail = raw.decode("utf-8", "replace")[:500]
                 try:
-                    with urllib.request.urlopen(url2, timeout=120) as r2:
-                        data = r2.read()
-                        ctype = r2.headers.get("Content-Type", "audio/mpeg")
-                except Exception as e:
-                    return json_resp(handler, 502,
-                                     {"error": "TTS: " + upstream_error_text(e)})
+                    j = json.loads(detail)
+                except Exception:
+                    j = detail
+                err = _provider_err_msg(j, code)
+                errors.append(f"audio/speech[{model}{'/' + voice if voice else ''}]: {err}")
+                low = err.lower()
+                # «Voice ... not supported for this model» — сначала голос
+                if voice and "voice" in low:
+                    continue
+                if re.search(r"model|not found|unknown|invalid", low):
+                    break
+                continue
+            ct_low = (ctype or "").lower()
+            if "json" in ct_low:
+                try:
+                    obj = json.loads(raw.decode("utf-8", "replace"))
+                except Exception:
+                    obj = None
+                if obj is None:
+                    try:
+                        obj = json.loads(raw.decode("utf-8", "replace"))
+                    except Exception:
+                        obj = {}
+                res = _audio_from_json(obj, lang)
+                if res.get("pending"):
+                    p = _media_poll_py(cfg, base, res["pending"], lang)
+                    if p.get("error"):
+                        errors.append("audio/speech poll: " + str(p["error"]))
+                        continue
+                    # данные из media-статуса
+                    f = p.get("found")
+                    data = None
+                    if f:
+                        if f[0] == "url":
+                            data = {"url": f[1]}
+                        elif f[0] == "b64":
+                            data = {"b64_json": f[1], "contentType": f[2] if len(f) > 2 else None}
+                        elif f[0] == "data":
+                            data = {"audio": f[1]}
+                    if data is None:
+                        errors.append("audio/speech poll: empty")
+                        continue
+                    res = _audio_from_json(data, lang)
+                if res.get("error"):
+                    errors.append(f"audio/speech[{model}]: {res['error']}")
+                    continue
+                data, ct = _audio_bytes_from_result(res)
+                if data is None:
+                    errors.append(f"audio/speech[{model}]: {ct}")
+                    continue
+                ctype = ct
             else:
-                return json_resp(handler, 502, {"error": "TTS: " + ST(lang, "tts_empty")})
-        elif res.get("error"):
-            return json_resp(handler, 502, {"error": "TTS: " + res["error"]})
-        else:
-            data = res["buf"]
-            ctype = res["ct"]
-    else:
-        data = raw
-        ctype = ctype or "audio/mpeg"
-    if not data:
-        return json_resp(handler, 502, {"error": "TTS: " + ST(lang, "tts_empty")})
-    handler.send_response(200)
-    handler.send_header("Content-Type", ctype)
-    handler.send_header("Content-Length", str(len(data)))
-    handler.end_headers()
-    handler.wfile.write(data)
+                data = raw
+                ctype = ctype or "audio/mpeg"
+            if not data:
+                errors.append("audio/speech: " + ST(lang, "tts_empty"))
+                continue
+            handler.send_response(200)
+            handler.send_header("Content-Type", ctype or "audio/mpeg")
+            handler.send_header("Content-Length", str(len(data)))
+            handler.end_headers()
+            handler.wfile.write(data)
+            return
+
+    # 2) Media API: задача → опрос → аудио
+    for model in models:
+        for voice in voices:
+            inp = {"text": text}
+            if voice:
+                inp["voice"] = voice
+            code, ctype, raw = post_json(v1 + "/media", {"model": model, "input": inp})
+            if code is None:
+                errors.append("media: " + raw.decode("utf-8", "replace")[:200])
+                continue
+            if not (200 <= code < 300):
+                try:
+                    j = json.loads(raw.decode("utf-8", "replace"))
+                except Exception:
+                    j = raw.decode("utf-8", "replace")[:300]
+                err = _provider_err_msg(j, code)
+                errors.append(f"media[{model}{'/' + voice if voice else ''}]: {err}")
+                if voice and "voice" in err.lower():
+                    continue
+                if re.search(r"model|not found|unknown|invalid", err.lower()):
+                    break
+                continue
+            try:
+                obj = json.loads(raw.decode("utf-8", "replace"))
+            except Exception:
+                obj = {}
+            res = _audio_from_json(obj, lang)
+            if res.get("pending"):
+                p = _media_poll_py(cfg, base, res["pending"], lang)
+                if p.get("error"):
+                    errors.append("media poll: " + str(p["error"]))
+                    continue
+                f = p.get("found")
+                data = None
+                if f:
+                    if f[0] == "url":
+                        data = {"url": f[1]}
+                    elif f[0] == "b64":
+                        data = {"b64_json": f[1], "contentType": f[2] if len(f) > 2 else None}
+                    elif f[0] == "data":
+                        data = {"audio": f[1]}
+                if data is None:
+                    errors.append("media poll: empty")
+                    continue
+                res = _audio_from_json(data, lang)
+            if res.get("error"):
+                errors.append("media: " + res["error"])
+                continue
+            data, ct = _audio_bytes_from_result(res)
+            if data is None:
+                errors.append("media: " + str(ct))
+                continue
+            handler.send_response(200)
+            handler.send_header("Content-Type", ct or "audio/mpeg")
+            handler.send_header("Content-Length", str(len(data)))
+            handler.end_headers()
+            handler.wfile.write(data)
+            return
+
+    return json_resp(handler, 502, {
+        "error": "TTS: " + (" | ".join(errors[:4]) or ST(lang, "tts_empty")),
+    })
 
 
 def handle_stt(handler, body, s):

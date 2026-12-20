@@ -465,6 +465,35 @@ Mock понимает слова-триггеры в сообщении: «те�
   `5ad4082f5c46e3b2cf3dc6cc6ce315ea2646116d5141bb376f226d9c47253acd`.
   Старый debug-релиз v1.0.0 удалён и перетегирован на подписанную сборку.
 
+## Итерация 15 (20.12.2026): TTS — автоопределение эндпоинта, модели, голоса и формата
+
+- **Причина HTTP 400 у `google/gemini-3.8-flash-lite-tts`:**
+  (1) модель в поле настроек могла быть без префикса (`gemini-3.8-flash-lite-tts`
+  вместо `google/...`) → 400 «Model not found»;
+  (2) голос `alloy` из семейства OpenAI для Gemini TTS → 400 «Voice … not
+  supported for this model»; причём проверка «model» в тексте ошибки срабатывала
+  раньше «voice» и обрывала перебор;
+  (3) `Http.request` с arraybuffer возвращает тело base64-строкой, и
+  `httpErrText` показывал пустой `HTTP 400:` без реального сообщения.
+- **Автоопределение в rTts/handle_tts (JS + Python):**
+  1. `POST {base}/audio/speech` — перебор моделей (`_ttsModelCandidates`:
+     как ввели; если без префикса — `google/` для gemini/veo/lyria,
+     `openai/` для tts/gpt/whisper/dall, `elevenlabs/` для elevenlabs) ×
+     голосов (заданный → без голоса). Ошибка с «voice» → следующий голос;
+     с «model/not found/unknown/invalid» → следующая модель. Ответ: бинарный
+     аудио, JSON `{audio: base64, contentType}`, либо pending-id → опрос
+     media-статуса.
+  2. Если `/audio/speech` не дал аудио — `POST {v1}/media` с
+     `input: {text, voice?}` → опрос `GET {v1}/media/{id}` → аудио из
+     `data.url` / `b64_json` / `audio`.
+  3. Если всё не вышло — 502 с реальными сообщениями провайдера (первые 4
+     попытки), декодированными из JSON-тела (`_decodeJsonBody`/`_providerErr`).
+- Проверено на симуляторе (`scratch/tts_sim.py`, 8096): короткое имя модели
+  + alloy → 400 model → google/… + alloy → 400 voice → без голоса → 200
+  audio/mpeg; media-only модель → media+poll → 200; полностью несуществующая
+  → 502 с текстом «Model 'google/nope-tts' not found». JS и Python — одинаково.
+  Тесты 10/10; APK подписанный, релиз v1.0.1.
+
 ## Структура данных
 
 data/app.db: settings, dialogs(+summary, summary_upto), messages(+status
