@@ -24,7 +24,7 @@ Android-приложение полностью автономно: WebView + л
 
 ## Установка (Android)
 
-1. Скачай APK из раздела [Releases](https://github.com/AIPTEC/llm-launcher/releases) (или собери сам — см. ниже).
+1. Скачай APK из раздела [Releases](https://github.com/AIPTEC/AIPTEC-LLM-Launcher-for-Android/releases) (или собери сам — см. ниже).
 2. Установи, при первом запуске открой «Настройки» и укажи:
    - **Endpoint** — адрес OpenAI-совместимого API (например `https://api.example.com/v1`),
    - **Модель** — точный ID модели у провайдера,
@@ -92,5 +92,6 @@ MIT — см. [LICENSE](LICENSE).
 
 - Сайт: [aiptec.pro](https://aiptec.pro)
 - GitHub: [github.com/AIPTEC](https://github.com/AIPTEC)
+- Репозиторий: [AIPTEC/AIPTEC-LLM-Launcher-for-Android](https://github.com/AIPTEC/AIPTEC-LLM-Launcher-for-Android)
 - Telegram: [@freshoflash](https://t.me/freshoflash)
 - Почта: [aiptec@proton.me](mailto:aiptec@proton.me)
