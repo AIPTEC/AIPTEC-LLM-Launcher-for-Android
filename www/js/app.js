@@ -8,6 +8,71 @@ const App = {
 
   $(id) { return document.getElementById(id); },
 
+  /* ── Видимая область и экранная клавиатура ──
+     Высота #app следует за visualViewport (--vvh/--vvt): когда видимая область
+     сжимается, приложение сжимается вместе с ней, а не уезжает под клавиатуру.
+     В APK клавиатуру дополнительно сообщает нативный слой (window.__kbNative,
+     высота в CSS-px) и сам ужимает WebView — берём максимум из двух сигналов. */
+  vpState: { nativeKb: 0 },
+
+  initViewport() {
+    window.__kbNative = (px) => {
+      this.vpState.nativeKb = Math.max(0, Number(px) || 0);
+      this.applyViewport();
+    };
+    const onVV = () => this.applyViewport();
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", onVV);
+      window.visualViewport.addEventListener("scroll", onVV);
+    }
+    window.addEventListener("resize", onVV);
+    window.addEventListener("orientationchange", () => setTimeout(onVV, 150));
+    this.applyViewport();
+  },
+
+  applyViewport() {
+    const root = document.documentElement;
+    const vv = window.visualViewport;
+    const ih = window.innerHeight;
+    const vh = vv ? vv.height : ih;
+    const vtop = vv ? Math.max(0, vv.offsetTop) : 0;
+    root.style.setProperty("--vvh", Math.round(vh) + "px");
+    root.style.setProperty("--vvt", Math.round(vtop) + "px");
+    const shrink = Math.max(0, Math.round(ih - vh));
+    const kb = Math.max(this.vpState.nativeKb, shrink);
+    const open = kb > 80;
+    const wasOpen = root.classList.contains("kb-open");
+    if (open !== wasOpen) {
+      root.classList.toggle("kb-open", open);
+      if (open) this._onKbOpen();
+    }
+    // С открытой клавиатурой полю ввода можно расти до ~45% видимой высоты
+    const maxH = open ? Math.max(130, Math.round(vh * 0.45)) : 200;
+    root.style.setProperty("--input-max", maxH + "px");
+    this.growInput();
+  },
+
+  growInput() {
+    const input = this.$("input");
+    if (!input || !input.offsetParent) return; // скрыто (лок-экран, другой вид)
+    if (!input.value) { input.style.height = ""; return; } // пустое — ровно min-height
+    const raw = getComputedStyle(document.documentElement)
+      .getPropertyValue("--input-max");
+    const maxH = parseInt(raw, 10) || 200;
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight + 2, maxH) + "px";
+  },
+
+  _onKbOpen() {
+    // Переписка не улетает под клавиатуру: догоняем низ после ресайза
+    const go = () => {
+      if (window.Chat && typeof Chat.scrollToBottom === "function")
+        Chat.scrollToBottom();
+    };
+    setTimeout(() => requestAnimationFrame(go), 60);
+    setTimeout(go, 280);
+  },
+
   async init() {
     fillIconSlots();
     this.bindEvents();
@@ -424,27 +489,14 @@ const App = {
         else Chat.send();
       }
     });
-    input.addEventListener("input", () => {
-      input.style.height = "auto";
-      input.style.height = Math.min(input.scrollHeight, 200) + "px";
-    });
+    input.addEventListener("input", () => this.growInput());
     this.$("btn-send").addEventListener("click", () => {
       if (Chat.busy) Chat.stop();
       else Chat.send();
     });
 
-    // Клавиатура: если окно не ресайзится (adjustResize не сработал),
-    // поднимаем композер на высоту клавиатуры через VisualViewport.
-    if (window.visualViewport) {
-      const onVV = () => {
-        const shrink = Math.max(0, window.innerHeight - window.visualViewport.height);
-        document.documentElement.style.setProperty(
-          "--kb", shrink > 80 ? shrink + "px" : "0px");
-      };
-      window.visualViewport.addEventListener("resize", onVV);
-      window.visualViewport.addEventListener("scroll", onVV);
-      onVV();
-    }
+    // Клавиатура и видимая область
+    this.initViewport();
 
     // Прикрепление изображения (для image_edit)
     const file = this.$("attach-file");

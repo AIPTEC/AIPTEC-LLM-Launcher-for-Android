@@ -242,6 +242,46 @@ Mock понимает слова-триггеры в сообщении: «те�
   расшифрованных getSettings) — иначе открытый текст из partial-запроса
   затирал бы шифртексты.
 
+## Итерация 9 (20.12.2026): 401 побеждён, клавиатура, композер
+
+Фидбек владельца: 401 с любым рабочим ключом и моделью; чат остаётся под
+клавиатурой; с открытой клавиатурой хочется больше места для набора.
+
+- **401 — корень всех бед**: `AUTH_PREFIX` в `www/js/local.js` был
+  `String.fromCharCode(66, 101, 97, 114, 32)` = `"Bear "` — шлюз при записи
+  вырезал две буквы (`e`,`r`), и на endpoint уходил заголовок `Bear sk-…`.
+  Любой нормальный провайдер отвечает на это 401. Теперь
+  `fromCharCode(66, 101, 97, 114, 101, 114, 32)` = `"Bearer "`.
+  Проверено e2e в ?local=1 против тестового endpoint, который отдаёт 401 на
+  любой заголовок кроме точного: `/api/llm/check` ok, `/api/chat` 200.
+  **Правило:** после правки таких «собранных по буквам» констант всегда
+  печатать их значение в node/python и сверять длину/символы — шлюз режет
+  литералы не всегда предсказуемо.
+- **Клавиатура.** На Android 15+ (targetSdk 35) edge-to-edge включён
+  принудительно → `adjustResize` не ужимает окно, а Capacitor в
+  `edgeToEdgeHandler` учитывает только systemBars/displayCutout и отдаёт
+  инсеты как CONSUMED. Поэтому JS-фолбэк через `--kb` padding не спасал.
+  Решение — `MainActivity.java`: после `super.onCreate` перевешиваем
+  `ViewCompat.setOnApplyWindowInsetsListener` на `getBridge().getWebView()`,
+  `mlp.bottomMargin = max(bars.bottom, ime.bottom)` — WebView физически
+  сжимается над клавиатурой на всех версиях Android. Плюс передаём высоту
+  клавиатуры в JS (`window.__kbNative`, CSS-px, с учётом density) — сигнал
+  «клавиатура открыта» для стилей.
+- **Вёрстка.** `#app` — `position: fixed; top: var(--vvt, 0px);
+  height: var(--vvh, 100dvh)`; `app.js` (`initViewport/applyViewport`) пишет
+  `--vvh/--vvt` из `visualViewport` (страховка для браузера/iOS).
+  `html.kb-open` (кб > 80px) включает компактный композер/заголовок и
+  `--input-max` ≈ 45% видимой высоты (без клавиатуры — 200px). Поле ввода
+  растёт по `growInput()` (пустое → ровно min-height 44px), `#messages` —
+  `flex: 1; min-height: 0` (прокрутка), при открытии клавиатуры переписка
+  догоняет низ (`_onKbOpen`).
+- Мобильный шрифт полей 16px — чтобы WebView не зумил страницу при фокусе.
+- Проверено в браузере (?local=1): `--kbNative(300)` → класс `kb-open`,
+  `--input-max` 224px при 497px высоты, поле 44 → 119 (5 строк) → 224 (кап),
+  композер не выходит за нижнюю границу, после `--kbNative(0)` класс снят.
+- APK пересобран: `dist/AIPTEC-LLM-Launcher-1.0.0.apk`; в нём проверены
+  `fromCharCode(...,101,114, 32)`, `__kbNative` в app.js и в classes4.dex.
+
 ## Структура данных
 
 data/app.db: settings, dialogs(+summary, summary_upto), messages(+status
