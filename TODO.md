@@ -166,14 +166,14 @@
 → Ждём проверки владельцем на телефоне.
 
 ## Фаза 14. Итерация 12: генерация и правка изображений — автоопределение API — ✅ выполнено 20.12.2026
-- [x] Причина «генератор вернул пустой результат»: Polza.ai отдаёт картинки
+- [x] Причина «генератор вернул пустой результат»: провайдер-агрегатор отдаёт картинки
       не на устаревшем /api/v1/images/generations (там только {requestId}),
       а через /api/v2/images/generations (OpenAI-совместимо, синхронно,
       при таймауте pending id) и Media API /api/v1/media (задача → опрос
       GET /api/v1/media/{id}); правка — Media API с input.images[{type:"base64",
       data}] или /images/edits.
 - [x] Клиент и сервер перебирают форматы автоматически: OpenAI images
-      generations/edits → Polza v2 → Media API (с опросом статуса) →
+      generations/edits → провайдер-агрегатор v2 → Media API (с опросом статуса) →
       chat/completions с modalities:["image","text"] и картинкой в частях
       content (OpenRouter-подобные). Ответ разбирается универсальным
       экстрактором: data-URL, b64_json, url, inlineData, markdown, message.images.
@@ -181,6 +181,27 @@
       список опробованных стратегий; в настройках подсказка про автоопределение.
 - [x] APK пересобран.
 → Ждём проверки владельцем на телефоне с google/gemini-3.1-flash-lite-image.
+
+## Фаза 15. Итерация 13: голос (TTS/STT), тексты «О приложении», подготовка публикации — ✅ выполнено 20.12.2026
+- [x] TTS: разбор JSON-ответа `/audio/speech` с base64 (`{audio, contentType}`),
+      тоже для провайдеров с бинарным ответом; при 4xx с упоминанием voice —
+      повтор без голоса (модели вроде Gemini TTS выбирают голос сами);
+      поддержка pending-id (Media API) с опросом. Настройки: endpoint/ключ TTS.
+- [x] Фикс TTS-озвучки в клиенте: в `Voice.speak` переменная `t` перекрывала
+      функцию перевода `t()` → падение при очистке текста.
+- [x] Голосовой ввод: Web Speech API недоступен в Android WebView → добавлен
+      режим записи MediaRecorder (webm/opus, mp4) и отправка на `/api/stt`
+      (OpenAI-совместимый `/audio/transcriptions`, multipart). Настройки STT:
+      модель, endpoint, ключ. Кнопка микрофона показывается, если задана
+      STT-модель или доступен Web Speech. Разрешения RECORD_AUDIO и
+      MODIFY_AUDIO_SETTINGS в AndroidManifest.
+- [x] Тексты: из «О приложении» убрано упоминание Qwen; из инструкции и
+      подсказок убран сервис-пример; добавлена ссылка на GitHub
+      (github.com/AIPTEC) в контакты мелким жирным шрифтом.
+- [x] Публикация: LICENSE (MIT), README для GitHub, workflow сборки APK
+      (.github/workflows/build-apk.yml), репозиторий очищен от ключей и
+      личных endpoint'ов.
+- [x] APK пересобран.
 
 ## Бэклог (после фаз 1–7)
 - Экспорт/импорт диалогов (JSON).

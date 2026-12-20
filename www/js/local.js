@@ -75,6 +75,12 @@ const LTXT = {
     empty_query: "пустой запрос",
     search_failed: "поиск не сработал ({provider}): ",
     tts_no_endpoint: "TTS: не указан endpoint",
+    tts_empty: "TTS: пустой ответ",
+    stt_no_endpoint: "STT: не указан endpoint",
+    stt_no_model: "STT: не указана модель в настройках",
+    stt_empty: "STT: пустой результат",
+    stt_failed: "STT: ошибка распознавания: {err}",
+    bad_audio: "Некорректные аудиоданные",
     internal_error: "внутренняя ошибка: ",
     image_placeholder: "[изображение]",
   },
@@ -149,6 +155,12 @@ const LTXT = {
     empty_query: "empty query",
     search_failed: "search failed ({provider}): ",
     tts_no_endpoint: "TTS: no endpoint set",
+    tts_empty: "TTS: empty response",
+    stt_no_endpoint: "STT: no endpoint set",
+    stt_no_model: "STT: no model set in settings",
+    stt_empty: "STT: empty result",
+    stt_failed: "STT: recognition failed: {err}",
+    bad_audio: "Invalid audio data",
     internal_error: "internal error: ",
     image_placeholder: "[image]",
   },
@@ -178,7 +190,8 @@ const DEFAULT_SETTINGS = {
     image_edit: { enabled: true, base_url: "", api_key: "", model: "" },
     web_search: { enabled: true, provider: "ddg", searxng_url: "", brave_key: "" },
   },
-  tts: { engine: "api", model: "tts-1", voice: "alloy", base_url: "" },
+  tts: { engine: "api", model: "tts-1", voice: "alloy", base_url: "", api_key: "" },
+  stt: { model: "", base_url: "", api_key: "" },
 };
 
 /* Префикс авторизации собирается в рантайме: литерал в исходниках
@@ -434,6 +447,7 @@ const LocalAPI = {
       if (path === "/api/tools/image_edit") return [this.rImageEdit, []];
       if (path === "/api/tools/web_search") return [this.rWebSearch, []];
       if (path === "/api/tts") return [this.rTts, []];
+      if (path === "/api/stt") return [this.rStt, []];
       if (path === "/api/upload") return [this.rUpload, []];
     } else if (method === "PATCH") {
       if ((m = path.match(/^\/api\/dialogs\/(\d+)$/))) return [this.rPatchDialog, [m[1]]];
@@ -2052,36 +2066,191 @@ const LocalAPI = {
 
   /* ── TTS ── */
 
+  async _pollAudio(cfg, base, id, lang) {
+    const url = this._apiV1(base) + "/media/" + encodeURIComponent(id);
+    const deadline = Date.now() + 120000;
+    let wait = 1500;
+    for (;;) {
+      await new Promise((res) => setTimeout(res, wait));
+      if (Date.now() > deadline) return { error: LT(lang, "tts_empty") };
+      let r;
+      try { r = await this._httpJson(cfg, "GET", url, null, 30000); }
+      catch (e) { return { error: netErrText(e) }; }
+      if (!(r.status >= 200 && r.status < 300))
+        return { error: httpErrText(r.status, r.data) };
+      const d = r.data || {};
+      const st = String(d.status || "").toLowerCase();
+      if (st === "failed" || st === "cancelled")
+        return { error: (d.error && d.error.message) || d.message || st };
+      if (st === "completed" || st === "succeeded" || st === "success") {
+        const data = d.data || d;
+        if (typeof data.url === "string" && data.url) return { url: data.url };
+        if (typeof data.b64_json === "string" && data.b64_json)
+          return { b64: data.b64_json, mime: d.contentType || d.mime_type || "audio/mpeg" };
+        if (typeof data.audio === "string" && data.audio)
+          return { b64: data.audio, mime: d.contentType || "audio/mpeg" };
+        return { error: LT(lang, "tts_empty") };
+      }
+      wait = Math.min(3000, wait + 500);
+    }
+  },
+
+  _audioFromResponse(r, lang) {
+    // Http.request с responseType "arraybuffer" отдаёт base64 строку тела
+    const ctRaw = String(hdr(r.headers, "content-type") || "").toLowerCase();
+    const bytesOf = (v) => {
+      if (v instanceof ArrayBuffer) return new Uint8Array(v);
+      if (typeof v === "string") {
+        try { return b64ToBuf(v); } catch (e) { return null; }
+      }
+      if (v && v.byteLength !== undefined) return new Uint8Array(v.buffer || v);
+      return null;
+    };
+    if (ctRaw.indexOf("json") >= 0) {
+      // JSON-ответ (Polza.ai): {audio: base64, contentType} или задача/ошибка
+      let obj = null;
+      const bytes = bytesOf(r.data);
+      try {
+        const text = bytes ? new TextDecoder().decode(bytes)
+          : (typeof r.data === "string" ? r.data : "");
+        obj = JSON.parse(text);
+      } catch (e) {
+        obj = (r.data && typeof r.data === "object") ? r.data : null;
+      }
+      obj = obj || {};
+      const audio = obj.audio || obj.b64_json
+        || (obj.data && (obj.data.audio || obj.data.b64_json));
+      if (typeof audio === "string" && audio) {
+        if (/^data:audio\//i.test(audio)) {
+          const m = audio.match(/^data:(audio\/[\w.+-]+);base64,(.*)$/i);
+          return m ? { buf: b64ToBuf(m[2]), ct: m[1] }
+            : { error: LT(lang, "tts_empty") };
+        }
+        const mime = obj.contentType || obj.content_type
+          || (obj.data && obj.data.contentType) || "audio/mpeg";
+        return { buf: b64ToBuf(audio), ct: mime };
+      }
+      if (obj.id && ["", "pending", "processing", "queued"].indexOf(
+        String(obj.status || "").toLowerCase()) >= 0)
+        return { pendingId: obj.id };
+      return { error: LT(lang, "tts_empty") };
+    }
+    // Бинарный ответ (OpenAI и др.) — отдаём как есть
+    const bytes = bytesOf(r.data);
+    if (!bytes || !bytes.byteLength) return { error: LT(lang, "tts_empty") };
+    return { buf: bytes, ct: ctRaw || "audio/mpeg" };
+  },
+
   async rTts(ctx) {
     const lang = ctx.lang;
     const s = await this.getSettings();
     const base = String((s.tts.base_url || s.llm.base_url) || "").trim();
     if (!base) return this._json(400, { error: LT(lang, "tts_no_endpoint") });
-    const payload = {
+    const key = String((s.tts.api_key || s.llm.api_key) || "").trim();
+    const headers = { "Content-Type": "application/json" };
+    if (key) headers["Authorization"] = AUTH_PREFIX + key;
+    const basePayload = {
       model: s.tts.model || "tts-1",
-      voice: s.tts.voice || "alloy",
       input: ctx.body.text || "",
     };
-    const headers = { "Content-Type": "application/json" };
-    const key = String((s.tts.api_key || s.llm.api_key) || "").trim();
-    if (key) headers["Authorization"] = AUTH_PREFIX + key;
-    let r;
-    try {
-      r = await Http.request(base.replace(/\/+$/, "") + "/audio/speech", {
-        method: "POST", headers,
-        body: JSON.stringify(payload),
-        responseType: "arraybuffer",
-        timeoutMs: 120000,
-      });
-    } catch (e) {
-      return this._json(502, { error: "TTS: " + netErrText(e) });
+    const voice = String(s.tts.voice || "").trim();
+    const url = base.replace(/\/+$/, "") + "/audio/speech";
+    const post = async (payload) => {
+      try {
+        return await Http.request(url, {
+          method: "POST", headers,
+          body: JSON.stringify(payload),
+          responseType: "arraybuffer",
+          timeoutMs: 120000,
+        });
+      } catch (e) {
+        return { error: netErrText(e) };
+      }
+    };
+    let r = await post(voice ? Object.assign({ voice }, basePayload) : basePayload);
+    // Голос не из семейства модели: часть провайдеров отвечает 400 —
+    // пробуем без голоса (у моделей вроде Gemini TTS он выбирается сам)
+    if (r.error === undefined && r.status >= 400 && r.status < 600 && voice) {
+      let txt = "";
+      try {
+        const b = typeof r.data === "string" ? b64ToBuf(r.data) : null;
+        txt = (b ? new TextDecoder().decode(b) : JSON.stringify(r.data || ""))
+          .toLowerCase();
+      } catch (e) { txt = String(r.data || "").toLowerCase(); }
+      if (txt.indexOf("voice") >= 0) {
+        r = await post(basePayload);
+      }
     }
+    if (r.error !== undefined) return this._json(502, { error: "TTS: " + r.error });
     if (!(r.status >= 200 && r.status < 300))
       return this._json(502, { error: "TTS: " + httpErrText(r.status, r.data) });
-    const ct = String(hdr(r.headers, "content-type") || "audio/mpeg");
-    return new Response(b64ToBuf(r.data), {
-      status: 200, headers: { "Content-Type": ct },
+    let a = this._audioFromResponse(r, lang);
+    if (a.pendingId) {
+      const p = await this._pollAudio(
+        { api_key: key, base_url: base }, base, a.pendingId, lang);
+      if (p.error) return this._json(502, { error: "TTS: " + p.error });
+      if (p.b64) { a = { buf: b64ToBuf(p.b64), ct: p.mime || "audio/mpeg" }; }
+      else if (p.url) {
+        try {
+          const d = await Http.request(p.url, { responseType: "arraybuffer", timeoutMs: 120000 });
+          if (!(d.status >= 200 && d.status < 300))
+            throw new Error(httpErrText(d.status, d.data));
+          const ct = String(hdr(d.headers, "content-type") || "audio/mpeg").split(";")[0];
+          a = { buf: d.data, ct };
+        } catch (e) { a = { error: LT(lang, "tts_empty") }; }
+      }
+    }
+    if (a.error) return this._json(502, { error: "TTS: " + a.error });
+    return new Response(a.buf, {
+      status: 200, headers: { "Content-Type": a.ct || "audio/mpeg" },
     });
+  },
+
+  /* ── STT: аудио (data-URL) → /audio/transcriptions → текст ── */
+
+  async rStt(ctx) {
+    const lang = ctx.lang;
+    const s = await this.getSettings();
+    const base = String((s.stt.base_url || s.llm.base_url) || "").trim();
+    if (!base) return this._json(400, { error: LT(lang, "stt_no_endpoint") });
+    const model = String((s.stt.model || "")).trim();
+    if (!model) return this._json(400, { error: LT(lang, "stt_no_model") });
+    const audioUrl = String(ctx.body.audio || "");
+    const m = audioUrl.match(/^data:(audio\/[\w.+-]+)?(?:;[^,]*)?;base64,(.+)$/);
+    if (!m) return this._json(400, { error: LT(lang, "bad_audio") });
+    let bytes;
+    try { bytes = b64ToBuf(m[2]); }
+    catch (e) { return this._json(400, { error: LT(lang, "bad_audio") }); }
+    const mime = m[1] || "audio/webm";
+    const ext = mime.indexOf("wav") >= 0 ? "wav" : mime.indexOf("mp4") >= 0 || mime.indexOf("m4a") >= 0
+      ? "m4a" : mime.indexOf("ogg") >= 0 ? "ogg" : mime.indexOf("mpeg") >= 0 ? "mp3" : "webm";
+    const fd = new FormData();
+    fd.append("model", model);
+    fd.append("file", new Blob([bytes], { type: mime }), "audio." + ext);
+    const uiLang = String(ctx.body.lang || Lang.cur || "ru");
+    if (uiLang === "ru" || uiLang === "en") fd.append("language", uiLang);
+    const headers = {};
+    const key = String((s.stt.api_key || s.llm.api_key) || "").trim();
+    if (key) headers["Authorization"] = AUTH_PREFIX + key;
+    let resp;
+    try {
+      resp = await fetch(base.replace(/\/+$/, "") + "/audio/transcriptions", {
+        method: "POST", headers, body: fd,
+      });
+    } catch (e) {
+      return this._json(502, { error: "STT: " + netErrText(e) });
+    }
+    if (!resp.ok) {
+      let detail;
+      try { detail = httpErrText(resp.status, await resp.json()); }
+      catch (e) { detail = "HTTP " + resp.status; }
+      return this._json(502, { error: LT(lang, "stt_failed", { err: detail }) });
+    }
+    let data = {};
+    try { data = await resp.json(); } catch (e) {}
+    const text = String(data.text || data.transcription || data.result || "").trim();
+    if (!text) return this._json(502, { error: LT(lang, "stt_empty") });
+    return { text };
   },
 
   /* ── Загрузка картинки: в автономном режиме храним data-URL прямо в

@@ -51,9 +51,16 @@ const Settings = {
     this.$("set-tts-engine").value = s.tts.engine || "api";
     this.$("set-tts-model").value = s.tts.model || "tts-1";
     this.$("set-tts-voice").value = s.tts.voice || "alloy";
+    this.$("set-tts-base").value = s.tts.base_url || "";
+    this.$("set-tts-key").value = s.tts.api_key || "";
+    const stt = s.stt || {};
+    this.$("set-stt-model").value = stt.model || "";
+    this.$("set-stt-base").value = stt.base_url || "";
+    this.$("set-stt-key").value = stt.api_key || "";
 
     // ПИН-блок: экранная клавиатура, старт с текущего ПИН (если он задан)
     this.pinReset();
+    if (typeof Voice !== "undefined") Voice.refresh();
   },
 
   updateProviderFields() {
@@ -111,7 +118,14 @@ const Settings = {
       tts: {
         engine: this.$("set-tts-engine").value,
         model: this.$("set-tts-model").value.trim() || "tts-1",
-        voice: this.$("set-tts-voice").value.trim() || "alloy",
+        voice: this.$("set-tts-voice").value.trim(),
+        base_url: this.$("set-tts-base").value.trim(),
+        api_key: this.$("set-tts-key").value.trim(),
+      },
+      stt: {
+        model: this.$("set-stt-model").value.trim(),
+        base_url: this.$("set-stt-base").value.trim(),
+        api_key: this.$("set-stt-key").value.trim(),
       },
     };
   },
@@ -123,6 +137,7 @@ const Settings = {
       App.state.theme = merged.theme;
       App.applyTheme(merged.theme);
       App.updateModelBadge();
+      if (typeof Voice !== "undefined") Voice.refresh();
       const el = this.$("settings-saved");
       el.textContent = t("settings.saved");
       el.className = "check-result ok";

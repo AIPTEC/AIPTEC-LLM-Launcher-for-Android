@@ -35,7 +35,7 @@
   выбранной модели (минимальный completion). Раньше давал ложный зелёный:
   endpoint жив, а модель 503-ит.
 - При 5xx в чате и в проверке — подсказка «попробуй другую модель».
-- Диагноз инцидента Polza (19.12): ключ рабочий (/models 200), но модели
+- Диагноз инцидента провайдер-агрегатор (19.12): ключ рабочий (/models 200), но модели
   openai/gpt-6-luna-pro и google/gemini-helium дают 503 «Внешний провайдер
   отклонил доступ» (trace_id, не наш код); deepseek-v4.1-flash и gpt-6.3-astra
   отвечают 200. Advice владельцу: сменить модель.
@@ -210,7 +210,7 @@ Mock понимает слова-триггеры в сообщении: «те�
 
 - Диагностика 401: код и транспорт исправны (маркерный ключ проходил форму →
   хранилище → заголовок Bearer «как есть»; CapacitorHttp заголовки не режет).
-  /models у Polza публичный (200 без ключа) — «endpoint доступен» не значит
+  /models у провайдер-агрегатор публичный (200 без ключа) — «endpoint доступен» не значит
   «ключ валиден»; chat без ключа = 401. Значит телефон получил 401 из-за
   самого введённого на телефоне ключа (пробелы/обрезка/отозван). Кнопка
   «Проверить соединение» теперь при 401 прямо говорит: перевведи ключ.
@@ -371,8 +371,8 @@ Mock понимает слова-триггеры в сообщении: «те�
 
 ## Итерация 12 (20.12.2026): картинки — генерация и правка с автоопределением API
 
-- **Причина сбоя на Polza.ai** (`google/gemini-3.1-flash-lite-image`): приложение
-  стучалось в `{base}/images/generations`; у Polza это устаревший контроллер
+- **Причина сбоя на провайдер-агрегатор** (`google/gemini-3.1-flash-lite-image`): приложение
+  стучалось в `{base}/images/generations`; у провайдер-агрегатор это устаревший контроллер
   `/api/v1/images/generations`, он отдаёт только `{requestId}` без картинки →
   «image_gen вернул пустой результат». Рабочие маршруты по документации:
   `/api/v2/images/generations` (OpenAI-совместимо, синхронно; при таймауте
@@ -398,14 +398,48 @@ Mock понимает слова-триггеры в сообщении: «те�
   - Возвращается data-URL (у клиента) / файл в `/media/images/` (у сервера).
   - Добавлены тексты ошибок `image_timeout`, `image_gen_failed`; в
     настройках — подсказка `settings.img_auto_hint`.
-- Проверено: симулятор Polza (`scratch/polza_sim.py`, 8097 — не запускать
+- Проверено: симулятор провайдер-агрегатор (`scratch/sim.py`, 8097 — не запускать
   одновременно с тестами, тесты тоже занимают 8097!): JS — генерация v2,
   v2-таймаут → опрос media, chat-fallback, правка через media; Python —
   те же сценарии; тесты 10/10; mock эндпоинты `/v1/images/generations` и
   `/v1/images/edits` работают как раньше (не-polza ветка).
-- Практический совет для Polza: в настройках инструментов картинок
-  достаточно LLM-endpoint `https://polza.ai/api/v1`, модели
+- Практический совет для провайдер-агрегатор: в настройках инструментов картинок
+  достаточно LLM-endpoint LLM-endpoint агрегатора, модели
   `google/gemini-3.1-flash-lite-image` — формат выберется сам.
+
+## Итерация 13 (20.12.2026): голос (TTS/STT), тексты, подготовка публикации
+
+- **TTS.** Нашёл две проблемы: (1) `Voice.speak` объявлял `let t = Render...`,
+  перекрывая глобальную функцию перевода `t()` — обращение `toast(t(...))`
+  падало с TypeError; переименовано в `clean`. (2) Провайдеры-агрегаторы
+  отдают `/audio/speech` как JSON `{audio: "<base64>", contentType: "audio/mpeg"}`
+  (не бинарный поток) — клиент ждал бинарный ответ. Теперь rTts/handle_tts
+  разбирают оба формата (`_audioFromResponse`/`_audio_from_polza`), а также
+  pending-id из Media API с опросом; при 4xx с упоминанием voice пробуют
+  повтор без `voice` (Gemini TTS сам выбирает голос). Настройки TTS
+  дополнены полями endpoint/ключ (`set-tts-base`, `set-tts-key`, пусто —
+  наследуется от LLM).
+- **STT в APK.** Web Speech API в Android WebView недоступен, кнопка микрофона
+  скрывалась. Добавлен режим API: если в настройках задана `stt.model`,
+  микрофон пишет MediaRecorder (webm/opus или mp4), отправляет data-URL на
+  `POST /api/stt`; клиент (local.js `rStt`) и сервер (`handle_stt`) шлют
+  multipart `file+model+language` на `{base}/audio/transcriptions` и берут
+  `text`. Добавлены поля `set-stt-model|base|key`, разрешения
+  RECORD_AUDIO и MODIFY_AUDIO_SETTINGS (Capacitor BridgeWebChromeClient уже
+  запрашивает runtime-разрешение при getUserMedia). Кнопка микрофона видна,
+  если задана STT-модель или доступен Web Speech; `Voice.refresh()` вызывается
+  из Settings.load/save.
+- **Тексты.** about.text1 без упоминания Qwen; intro.step2 и подсказка
+  img_auto_hint без примера-сервиса; ссылка github.com/AIPTEC в
+  .about-links (стиль `.about-github`: внизу, 11px, bold, разделитель).
+- **Публикация.** Добавлены LICENSE (MIT), публичный README, workflow
+  `.github/workflows/build-apk.yml` (сборка debug APK на push/PR/теге v*,
+  артефакт + прикладывание к Release). `docs/HANDOFF.md` и `TODO.md`
+  вычищены от личных endpoint'ов и названия сервиса-примера; секретов в
+  рабочем дереве и истории коммитов нет (проверено grep по sk-/Bearer).
+- Проверено: симулятор голоса (JSON-TTS с 400 на voice → повтор без голоса →
+  audio/mpeg 810 байт; STT multipart → «привет из stt») — JS и Python;
+  тесты 10/10; APK пересобран; в APK новые voice.js/rStt/RECORD_AUDIO.
 
 ## Структура данных
 

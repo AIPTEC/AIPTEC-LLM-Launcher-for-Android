@@ -595,6 +595,14 @@ fieldset label.tool-enabled {
 }
 .about-links a { color: var(--accent); text-decoration: none; }
 .about-links a:hover { text-decoration: underline; }
+/* Ссылка на GitHub — в самом низу контактов, мелким жирным шрифтом */
+.about-links a.about-github {
+  margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 11px; font-weight: 700; letter-spacing: .4px;
+  opacity: .75;
+}
+#btn-mic.busy { opacity: .55; pointer-events: none; }
 
 /* ── AIPTEC LLM Launcher: двухстрочный логотип, иконки, экран подключения ── */
 .logo-name {

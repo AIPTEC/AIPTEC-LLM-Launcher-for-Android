@@ -230,7 +230,7 @@
             <fieldset>
               <legend data-i18n="settings.tools_legend">Инструменты</legend>
               <p class="hint" data-i18n="settings.tools_hint">Пустые endpoint'ы наследуют основной LLM. Кнопка «Проверить» у каждого инструмента покажет доступность.</p>
-              <p class="hint" data-i18n="settings.img_auto_hint">Формат API генерации и правки изображений определяется автоматически: OpenAI-совместимые /images/generations и /images/edits, Polza.ai (v2 / v1 media), chat-модели с картинками.</p>
+              <p class="hint" data-i18n="settings.img_auto_hint">Формат API генерации и правки изображений определяется автоматически: OpenAI-совместимые /images/generations и /images/edits, Media API (v2 / v1 media), chat-модели с картинками.</p>
 
               <div class="tool-block">
                 <label class="tool-enabled">
@@ -288,6 +288,16 @@
               </label>
               <label><span data-i18n="settings.tts_model">Модель TTS</span> <input id="set-tts-model" type="text" placeholder="tts-1"></label>
               <label><span data-i18n="settings.tts_voice">Голос</span> <input id="set-tts-voice" type="text" placeholder="alloy"></label>
+              <label><span data-i18n="settings.endpoint_short">Endpoint</span> <input id="set-tts-base" type="text" data-i18n-ph="settings.inherit" placeholder="наследуется от LLM"></label>
+              <label><span data-i18n="settings.key_short">Ключ</span> <input id="set-tts-key" type="password" autocomplete="off"></label>
+              <p class="hint" data-i18n="settings.tts_hint">Пустой голос — провайдер выберет сам. Пустые endpoint и ключ наследуются от LLM.</p>
+            </fieldset>
+            <fieldset>
+              <legend data-i18n="settings.stt_legend">Голосовой ввод (STT)</legend>
+              <p class="hint" data-i18n="settings.stt_hint">Модель распознавания речи (например, whisper). Если указана — микрофон записывает голос и отправляет на распознавание через API; иначе используется голосовой ввод браузера.</p>
+              <label><span data-i18n="settings.stt_model">Модель STT</span> <input id="set-stt-model" type="text" placeholder="whisper-1"></label>
+              <label><span data-i18n="settings.endpoint_short">Endpoint</span> <input id="set-stt-base" type="text" data-i18n-ph="settings.inherit" placeholder="наследуется от LLM"></label>
+              <label><span data-i18n="settings.key_short">Ключ</span> <input id="set-stt-key" type="password" autocomplete="off"></label>
             </fieldset>
           </div>
         </details>
@@ -361,12 +371,13 @@
         <div class="about-logo"><img src="/img/icon-192.png" alt="AIPTEC LLM Launcher"></div>
         <h3 class="about-title"><b>AIPTEC</b><span>LLM Launcher</span></h3>
         <p class="about-version-inline" data-i18n="about.version">версия 1.0.0</p>
-        <p class="about-text" data-i18n="about.text1">Локальный лаунчер ИИ моделей через API прямо с мобильного устройства. Приложение полностью создал Qwen 4 35B A3B, живущий у автора на его компьютере.</p>
+        <p class="about-text" data-i18n="about.text1">Локальный лаунчер ИИ моделей через API прямо с мобильного устройства. Открытый исходный код и бесплатная сборка.</p>
         <p class="about-text" data-i18n="about.text2">Все данные — диалоги, настройки и ключи — хранятся только на устройстве, в локальной базе. Без аккаунтов и облаков.</p>
         <div class="about-links">
           <a href="https://aiptec.pro" target="_blank" rel="noopener noreferrer" data-i18n="about.site">Сайт автора — aiptec.pro</a>
           <a href="https://t.me/freshoflash" target="_blank" rel="noopener noreferrer" data-i18n="about.channel">Телеграм-канал автора — @freshoflash</a>
           <a href="mailto:aiptec@proton.me" data-i18n="about.email">Почта автора — aiptec@proton.me</a>
+          <a href="https://github.com/AIPTEC" target="_blank" rel="noopener noreferrer" class="about-github" data-i18n="about.github">GitHub — github.com/AIPTEC</a>
         </div>
       </div>
     </section>
@@ -402,7 +413,7 @@
     <h3 data-i18n="intro.title">Быстрая настройка</h3>
     <ol class="intro-steps">
       <li data-i18n="intro.step1">Открой «Настройки» — кнопка с полосками в меню слева.</li>
-      <li data-i18n="intro.step2">В поле «Адрес эндпоинта» укажи адрес своей LLM: любой OpenAI-совместимый API — Polza, свой сервер в сети или облако.</li>
+      <li data-i18n="intro.step2">В поле «Адрес эндпоинта» укажи адрес своей LLM: любой OpenAI-совместимый API — свой сервер в сети или облако.</li>
       <li data-i18n="intro.step3">Выбери модель (точное имя у провайдера) и API-ключ, если он нужен.</li>
       <li data-i18n="intro.step4">Нажми «Сохранить» — и можно общаться.</li>
     </ol>
